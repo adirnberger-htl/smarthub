@@ -139,23 +139,11 @@ interface ServiceStatusResponse {
   timestamp: string
 }
 
+import { ApiError, toApiError, type ApiErrorKind } from '../utils/api-error'
+
+export { ApiError, toApiError, type ApiErrorKind }
+
 type QueryValue = string | number
-
-function toApiError(error: unknown): Error {
-  // $fetch throws FetchError with .data containing the parsed JSON response body
-  if (error && typeof error === 'object' && 'data' in error) {
-    const data = (error as Record<string, unknown>).data
-    if (data && typeof data === 'object' && 'error' in data && typeof (data as Record<string, unknown>).error === 'string') {
-      return new Error((data as Record<string, unknown>).error as string)
-    }
-  }
-
-  if (error instanceof Error) {
-    return error
-  }
-
-  return new Error('Unexpected API error')
-}
 
 export function useSmarthubApi() {
   const config = useRuntimeConfig()

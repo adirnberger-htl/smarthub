@@ -294,3 +294,6 @@ data/OEBB-gtfs
 data/OEBB-gtfs.zip
 data/smarthub.sqlite*
 data/csa-graph-cache.*
+
+# Local hardware/lab setup & credentials
+docs/hardware-setup.md
