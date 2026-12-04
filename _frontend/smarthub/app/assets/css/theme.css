@@ -150,3 +150,8 @@ textarea {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
+
+html[data-kiosk="true"],
+html[data-kiosk="true"] * {
+  cursor: none !important;
+}

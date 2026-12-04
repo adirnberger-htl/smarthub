@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useSmarthubApi } from '../composables/use-smarthub-api.js'
 import { useSettings, type RoutineCoords } from '../composables/use-settings.js'
 
@@ -63,43 +63,79 @@ async function fetchWeatherForLocation(locationName: string, coords?: RoutineCoo
   }
 }
 
-// Watch configured location from settings
-watch(configuredLocation, async (newVal) => {
-  if (!newVal) return
-  configuredLoading.value = true
-  configuredError.value = ''
+async function loadConfiguredWeather(location: string, silent = false) {
+  if (!location) return
+  if (!silent || !configuredWeather.value) {
+    configuredLoading.value = true
+    configuredError.value = ''
+  }
   try {
-    const res = await fetchWeatherForLocation(newVal)
+    const res = await fetchWeatherForLocation(location)
     configuredWeather.value = res.forecast
     configuredAddress.value = res.formattedAddress
+    configuredError.value = ''
   } catch (e) {
-    configuredError.value = e instanceof Error ? e.message : 'Could not load weather'
+    if (!silent || !configuredWeather.value) {
+      configuredError.value = e instanceof Error ? e.message : 'Could not load weather'
+    }
   } finally {
     configuredLoading.value = false
   }
-}, { immediate: true })
+}
 
-// Watch active destination from active routine
-watch(() => props.activeDestination, async (newVal) => {
-  if (!newVal) {
+async function loadDestinationWeather(dest: string | undefined, coords?: RoutineCoords, silent = false) {
+  if (!dest) {
     destinationWeather.value = null
     destinationAddress.value = ''
     destinationError.value = ''
+    destinationLoading.value = false
     showingDestination.value = false
     return
   }
-  destinationLoading.value = true
-  destinationError.value = ''
+  if (!silent || !destinationWeather.value) {
+    destinationLoading.value = true
+    destinationError.value = ''
+  }
   try {
-    const res = await fetchWeatherForLocation(newVal, props.activeDestinationCoords)
+    const res = await fetchWeatherForLocation(dest, coords)
     destinationWeather.value = res.forecast
     destinationAddress.value = res.formattedAddress
+    destinationError.value = ''
   } catch (e) {
-    destinationError.value = e instanceof Error ? e.message : 'Could not load weather'
+    if (!silent || !destinationWeather.value) {
+      destinationError.value = e instanceof Error ? e.message : 'Could not load weather'
+    }
   } finally {
     destinationLoading.value = false
   }
+}
+
+// Watch configured location from settings
+watch(configuredLocation, (newVal) => {
+  void loadConfiguredWeather(newVal)
 }, { immediate: true })
+
+// Watch active destination from active routine
+watch(() => props.activeDestination, (newVal) => {
+  void loadDestinationWeather(newVal, props.activeDestinationCoords)
+}, { immediate: true })
+
+// Periodic refresh for always-on displays (matches backend 10-minute cache TTL)
+const WEATHER_REFRESH_INTERVAL_MS = 10 * 60 * 1000
+let refreshInterval: ReturnType<typeof setInterval> | null = null
+
+const refreshWeather = () => {
+  if (configuredLocation.value) {
+    void loadConfiguredWeather(configuredLocation.value, true)
+  }
+  if (props.activeDestination) {
+    void loadDestinationWeather(props.activeDestination, props.activeDestinationCoords, true)
+  }
+}
+
+onMounted(() => {
+  refreshInterval = setInterval(refreshWeather, WEATHER_REFRESH_INTERVAL_MS)
+})
 
 // Cycle mechanism
 const weatherCycleIntervalMap = {
@@ -145,6 +181,10 @@ watch([() => props.activeDestination, cycleSpeedDuration], ([newDest]) => {
 
 onUnmounted(() => {
   stopCycling()
+  if (refreshInterval) {
+    clearInterval(refreshInterval)
+    refreshInterval = null
+  }
 })
 
 const currentWeather = computed(() => {
@@ -215,6 +255,7 @@ const weatherIcon = computed(() => {
         <span class="weather-widget__dot" :class="{ active: showingDestination }"></span>
       </div>
     </div>
+    <div v-else class="weather-widget__status">Weather data unavailable</div>
   </div>
 </template>
 

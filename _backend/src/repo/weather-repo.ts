@@ -138,6 +138,124 @@ export async function fetchWeatherForecast(lat: number, lon: number): Promise<We
   }
 }
 
+export interface OpenMeteoHourly {
+  time: string[];
+  temperature_2m: number[];
+  apparent_temperature: number[];
+  weather_code: number[];
+  cloud_cover: number[];
+  wind_speed_10m: number[];
+  is_day: number[];
+}
+
+function getViennaHourParts(date: Date): { year: number; month: number; day: number; hour: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+
+  const map: Record<string, number> = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') {
+      map[part.type] = Number(part.value);
+    }
+  }
+
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: map.hour === 24 ? 0 : map.hour,
+  };
+}
+
+function parseNaiveIsoToUtcMs(iso: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
+  if (!match) {
+    return Number.NaN;
+  }
+  return Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5])
+  );
+}
+
+/**
+ * Selects a rolling 24-hour sequence of 2-hour forecast intervals starting at the
+ * current hour in Europe/Vienna time.
+ */
+export function selectForecastIntervals(hourly: OpenMeteoHourly, now: Date = new Date()): ForecastInterval[] {
+  if (!hourly?.time?.length) {
+    return [];
+  }
+
+  const vienna = getViennaHourParts(now);
+  const currentHourMs = Date.UTC(vienna.year, vienna.month - 1, vienna.day, vienna.hour, 0);
+  const endWindowMs = currentHourMs + 24 * 60 * 60 * 1000;
+
+  let startIndex = -1;
+  for (let i = 0; i < hourly.time.length; i++) {
+    const entryMs = parseNaiveIsoToUtcMs(hourly.time[i]);
+    if (!Number.isNaN(entryMs) && entryMs >= currentHourMs) {
+      startIndex = i;
+      break;
+    }
+  }
+
+  if (startIndex === -1) {
+    return [];
+  }
+
+  const forecasts: ForecastInterval[] = [];
+
+  for (let i = startIndex; i < hourly.time.length; i += 2) {
+    const entryMs = parseNaiveIsoToUtcMs(hourly.time[i]);
+    if (Number.isNaN(entryMs) || entryMs >= endWindowMs) {
+      break;
+    }
+
+    const weatherCode = hourly.weather_code[i];
+    const temperature = hourly.temperature_2m[i];
+    const cloudCover = hourly.cloud_cover[i];
+    const isDay = hourly.is_day[i] === 1;
+
+    const conditions = {
+      snow: weatherCode >= 71 && weatherCode <= 77,
+      rain: (weatherCode >= 51 && weatherCode <= 67) || (weatherCode >= 80 && weatherCode <= 82),
+      ice: temperature <= 0,
+      sunny: cloudCover < 20 && isDay,
+      cloudy: cloudCover >= 50
+    };
+
+    forecasts.push({
+      time: hourly.time[i],
+      temperature: temperature,
+      feelsLike: hourly.apparent_temperature[i],
+      humidity: 0,
+      windSpeed: hourly.wind_speed_10m[i],
+      windDirection: 0,
+      windGusts: 0,
+      precipitation: 0,
+      precipitationProbability: 0,
+      weatherCode: weatherCode,
+      weatherDescription: WEATHER_CODE_MAP[weatherCode] || 'Unknown',
+      cloudCover: cloudCover,
+      visibility: 10000,
+      isDay: isDay,
+      conditions: conditions
+    });
+  }
+
+  return forecasts;
+}
+
 // Internal helper to fetch from OpenMeteo
 async function fetchWeatherForecastFromApi(lat: number, lon: number): Promise<WeatherForecast> {
   try {
@@ -154,7 +272,7 @@ async function fetchWeatherForecastFromApi(lat: number, lon: number): Promise<We
         'is_day'
       ].join(','),
       timezone: TIMEZONE,
-      forecast_days: '1'
+      forecast_days: '2'
     });
     
     const url = `https://api.open-meteo.com/v1/forecast?${params}`;
@@ -181,61 +299,7 @@ async function fetchWeatherForecastFromApi(lat: number, lon: number): Promise<We
       throw new Error('Invalid weather data: missing hourly field');
     }
     
-    // Get current time in Vienna timezone
-    const now = new Date();
-    const viennaTime = new Date(now.toLocaleString('en-US', { timeZone: TIMEZONE }));
-    const endOfDay = new Date(viennaTime);
-    endOfDay.setHours(23, 59, 59, 999);
-    
-    // Process hourly data into 2-hour intervals
-    const forecasts: ForecastInterval[] = [];
-    const hourly = data.hourly;
-    
-    for (let i = 0; i < hourly.time.length; i++) {
-      // Only include even hours (0, 2, 4, 6, etc.) for 2-hour intervals
-      const hour = new Date(hourly.time[i]).getHours();
-      if (hour % 2 !== 0) continue;
-      
-      // Parse the forecast time
-      const forecastTime = new Date(hourly.time[i]);
-      
-      // Only include times from now until end of day
-      if (forecastTime < viennaTime || forecastTime > endOfDay) {
-        continue;
-      }
-      
-      const weatherCode = hourly.weather_code[i];
-      const temperature = hourly.temperature_2m[i];
-      const cloudCover = hourly.cloud_cover[i];
-      const isDay = hourly.is_day[i] === 1;
-      
-      // Calculate condition flags
-      const conditions = {
-        snow: weatherCode >= 71 && weatherCode <= 77,
-        rain: (weatherCode >= 51 && weatherCode <= 67) || (weatherCode >= 80 && weatherCode <= 82),
-        ice: temperature <= 0,
-        sunny: cloudCover < 20 && isDay,
-        cloudy: cloudCover >= 50
-      };
-      
-      forecasts.push({
-        time: hourly.time[i],
-        temperature: temperature,
-        feelsLike: hourly.apparent_temperature[i],
-        humidity: 0,
-        windSpeed: hourly.wind_speed_10m[i],
-        windDirection: 0,
-        windGusts: 0,
-        precipitation: 0,
-        precipitationProbability: 0,
-        weatherCode: weatherCode,
-        weatherDescription: WEATHER_CODE_MAP[weatherCode] || 'Unknown',
-        cloudCover: cloudCover,
-        visibility: 10000,
-        isDay: isDay,
-        conditions: conditions
-      });
-    }
+    const forecasts = selectForecastIntervals(data.hourly, new Date());
     
     return {
       location: {
