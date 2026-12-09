@@ -17,6 +17,6 @@ export default defineNuxtRouteMiddleware(async (to) => {
       }
     })
   } catch {
-    return navigateTo('/login')
+    return navigateTo({ path: '/login', query: to.query })
   }
 })

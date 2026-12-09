@@ -180,11 +180,14 @@ function buildScene(container: HTMLElement) {
   camera.position.set(1.35, 0.35, 3.85)
   camera.lookAt(0, -0.08, 0.2)
 
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+  const isKiosk = typeof document !== 'undefined' && document.documentElement.dataset.kiosk === 'true'
+  renderer = new THREE.WebGLRenderer({ antialias: !isKiosk, alpha: true })
   renderer.setSize(width, height)
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
-  renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  renderer.setPixelRatio(isKiosk ? 1 : Math.min(window.devicePixelRatio || 1, 2))
+  renderer.shadowMap.enabled = !isKiosk
+  if (!isKiosk) {
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  }
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 0.98
 

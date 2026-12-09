@@ -231,7 +231,10 @@ function startAutoscroll() {
       scrollPos -= scrollSpeed.value * elapsed
       if (scrollPos <= 0) { scrollPos = 0; direction = 1; pauseUntil = now + scrollPause.value }
     }
-    el.scrollTop = scrollPos
+    const nextScroll = Math.round(scrollPos)
+    if (el.scrollTop !== nextScroll) {
+      el.scrollTop = nextScroll
+    }
     animationFrameId = requestAnimationFrame(tick)
   }
   animationFrameId = requestAnimationFrame(tick)
