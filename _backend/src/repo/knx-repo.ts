@@ -93,10 +93,8 @@ export const KZ_WEST_DEVICES: readonly KnxDeviceConfig[] = [
     name: 'Deckenlicht KZ West',
     room: 'KZ West',
     type: 'light',
-    switchGA: '0/0/203',
-    altSwitchGA: '0/0/29',
-    statusGA: '0/0/206',
-    altStatusGA: '0/0/55',
+    switchGA: '0/0/29',
+    statusGA: '0/0/55',
   },
   {
     id: 'desk-light',

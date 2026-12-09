@@ -120,6 +120,20 @@ export interface DevStatusResponse {
   }
 }
 
+export type DevLogLevel = 'info' | 'warn' | 'error'
+
+export interface DevLogEntry {
+  id: number
+  timestamp: string
+  level: DevLogLevel
+  message: string
+}
+
+export interface DevLogsResponse {
+  entries: DevLogEntry[]
+  latestId: number
+}
+
 export interface KnxEnvironmentDTO {
   sunElevation: number
   sunAzimuth: number
@@ -271,6 +285,21 @@ export function useSmarthubApi() {
     return request<DevStatusResponse>('GET', '/api/dev/status', {})
   }
 
+  const fetchDevLogs = async (params: { since?: number; limit?: number } = {}): Promise<DevLogsResponse> => {
+    const query: Record<string, QueryValue> = {}
+    if (params.since !== undefined) query.since = params.since
+    if (params.limit !== undefined) query.limit = params.limit
+    return request<DevLogsResponse>('GET', '/api/dev/logs', { query })
+  }
+
+  const getDevLogsStreamUrl = (params: { since?: number; limit?: number } = {}): string => {
+    const search = new URLSearchParams()
+    if (params.since !== undefined) search.set('since', String(params.since))
+    if (params.limit !== undefined) search.set('limit', String(params.limit))
+    const qs = search.toString()
+    return buildUrl(qs ? `/api/dev/logs/stream?${qs}` : '/api/dev/logs/stream')
+  }
+
   const fetchCarRoute = async (params: {
     lat_a: number
     lon_a: number
@@ -306,5 +335,7 @@ export function useSmarthubApi() {
     sendDeviceCommand,
     getDevicesEventsUrl,
     fetchDevStatus,
+    fetchDevLogs,
+    getDevLogsStreamUrl,
   }
 }
