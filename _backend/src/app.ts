@@ -31,7 +31,7 @@ app.use(cors({
             return callback(null, true);
         }
         // Allow private network IPs (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-        if (/^https?:\/\/(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.[\.\d]+(:\d+)?$/.test(origin)) {
+        if (/^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
             return callback(null, true);
         }
         // Allow custom origins from env
