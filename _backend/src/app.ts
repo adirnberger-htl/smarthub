@@ -1,4 +1,5 @@
 import * as dotenv from 'dotenv';
+dotenv.config();
 dotenv.config({ path: '../.env' });
 
 import { installDevLogCapture } from './services/dev-log-buffer.js';
@@ -47,7 +48,7 @@ app.use(cors({
 app.use(express.json());
 app.use(cookieParser());
 app.use((req, res, next) => {
-    if (req.path === '/api/dev/logs') {
+    if (req.path === '/api/dev/logs' || req.path === '/api/dev/tof') {
         return next();
     }
     console.log(`[REQUEST] ${req.method} ${req.url} - Cookies: ${JSON.stringify(req.cookies || {})} - Header Cookie: ${req.headers.cookie || 'none'}`);

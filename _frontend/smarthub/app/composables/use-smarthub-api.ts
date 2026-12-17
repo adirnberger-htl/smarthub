@@ -61,6 +61,7 @@ export interface DeviceCommandDTO {
   brightness?: number
   rgb?: string
   blindAction?: BlindAction
+  steps?: number
   slatAngle?: number
 }
 
@@ -75,9 +76,78 @@ export interface KnxConnectionStatusDTO {
   updatedAt: string
 }
 
+export type TofControlMode = 'auto' | 'manual'
+
+export type TofPresenceState =
+  | 'SLEEPING'
+  | 'PRE_WAKE'
+  | 'ACTIVE'
+  | 'GRACE'
+  | 'ROUTINE'
+  | 'COOLDOWN'
+  | 'MANUAL'
+
+export type AmbientBrightnessMode = 'auto' | 'manual'
+
+export interface AmbientBrightnessDTO {
+  mode: AmbientBrightnessMode
+  score: number
+  daylightScore: number
+  artificialScore: number
+  effectiveLux: number
+  knxSource: 'knx' | 'fallback'
+}
+
+export interface TofPresenceConfigDTO {
+  version: number
+  enabled: boolean
+  activeDistanceCm: number
+  preWakeDistanceCm: number
+  preWakeAbortMs: number
+  graceSeconds: number
+  cooldownSeconds: number
+  routineWakeEnabled: boolean
+  roiWidth: number
+  roiHeight: number
+  roiOffsetX: number
+  roiOffsetY: number
+  wakeFadeEnabled: boolean
+  wakeFadeDurationMs: number
+  autoBrightnessEnabled: boolean
+  minBrightness: number
+  maxBrightness: number
+  manualBrightness: number
+}
+
+export interface TofDisplayCommandDTO {
+  id: number
+  mode: TofControlMode
+  displayOn: boolean | null
+}
+
+export interface TofStateDTO {
+  connected: boolean
+  distanceCm: number | null
+  displayOn: boolean | null
+  updatedAt: string | null
+  sensorTimestamp?: string | null
+  watchers?: number
+  mode?: TofControlMode | null
+  state?: TofPresenceState | null
+  graceRemainingS?: number | null
+  routineActive?: boolean
+  appliedConfigVersion?: number | null
+  config?: TofPresenceConfigDTO
+  command?: TofDisplayCommandDTO
+  currentBrightness?: number | null
+  targetBrightness?: number
+  ambient?: AmbientBrightnessDTO
+}
+
 export interface DevStatusResponse {
   timestamp: string
   knx: KnxConnectionStatusDTO
+  tof?: TofStateDTO
   apis: {
     backend: {
       status: 'ok' | 'error'
@@ -300,6 +370,19 @@ export function useSmarthubApi() {
     return buildUrl(qs ? `/api/dev/logs/stream?${qs}` : '/api/dev/logs/stream')
   }
 
+  const getDevTofStreamUrl = (): string => {
+    return buildUrl('/api/dev/tof/stream')
+  }
+
+  const setDevDisplayState = async (
+    payload: boolean | { on: boolean } | { mode: 'auto' }
+  ): Promise<{ ok: boolean; command: TofDisplayCommandDTO }> => {
+    const body = typeof payload === 'boolean' ? { on: payload } : payload
+    return request<{ ok: boolean; command: TofDisplayCommandDTO }>('POST', '/api/dev/tof/display', {
+      body,
+    })
+  }
+
   const fetchCarRoute = async (params: {
     lat_a: number
     lon_a: number
@@ -337,5 +420,7 @@ export function useSmarthubApi() {
     fetchDevStatus,
     fetchDevLogs,
     getDevLogsStreamUrl,
+    getDevTofStreamUrl,
+    setDevDisplayState,
   }
 }

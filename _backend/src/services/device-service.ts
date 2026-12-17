@@ -10,8 +10,8 @@ import {
   toSmartDeviceFromKnx,
   updateCustomDeviceState,
 } from '../repo/device-repo.js';
-import { KnxDeviceWithState, updateBlindState } from '../repo/knx-repo.js';
-import { BlindAction, globalKnxService } from './knx-service.js';
+import { KnxDeviceWithState } from '../repo/knx-repo.js';
+import { BlindAction, globalKnxService, KnxService } from './knx-service.js';
 
 const VALID_BLIND_ACTIONS: readonly BlindAction[] = [
   'up',
@@ -38,21 +38,24 @@ export class DeviceValidationError extends Error {
 }
 
 export class DeviceService extends EventEmitter {
-  constructor() {
-    super();
+  private readonly knxService: KnxService;
 
-    globalKnxService.on('knx-state', (knxDevice: KnxDeviceWithState) => {
+  constructor(knxService: KnxService = globalKnxService) {
+    super();
+    this.knxService = knxService;
+
+    this.knxService.on('knx-state', (knxDevice: KnxDeviceWithState) => {
       const normalized = toSmartDeviceFromKnx(knxDevice);
       if (normalized) {
         this.emit('device-state', normalized);
       }
     });
 
-    globalKnxService.on('knx-environment', (env: KnxEnvironmentDTO) => {
+    this.knxService.on('knx-environment', (env: KnxEnvironmentDTO) => {
       this.emit('environment-state', env);
     });
 
-    globalKnxService.on('knx-status', (status: unknown) => {
+    this.knxService.on('knx-status', (status: unknown) => {
       this.emit('knx-status', status);
     });
   }
@@ -79,7 +82,7 @@ export class DeviceService extends EventEmitter {
       throw new DeviceValidationError('Request body must be a JSON object');
     }
 
-    const { on, brightness, rgb, blindAction, slatAngle } = cmd;
+    const { on, brightness, rgb, blindAction, steps, slatAngle } = cmd;
     const hasField =
       on !== undefined ||
       brightness !== undefined ||
@@ -136,6 +139,15 @@ export class DeviceService extends EventEmitter {
       }
     }
 
+    if (steps !== undefined) {
+      if (!def.capabilities.includes('blind_angle')) {
+        throw new DeviceValidationError(`Device '${id}' does not support capability 'blind_angle'`);
+      }
+      if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1) {
+        throw new DeviceValidationError('"steps" must be an integer >= 1');
+      }
+    }
+
     if (slatAngle !== undefined) {
       if (!def.capabilities.includes('blind_angle')) {
         throw new DeviceValidationError(`Device '${id}' does not support capability 'blind_angle'`);
@@ -182,7 +194,7 @@ export class DeviceService extends EventEmitter {
 
     // KNX protocol devices
     if (def.category === 'light' || def.category === 'outlet') {
-      await globalKnxService.controlLight(id, {
+      await this.knxService.controlLight(id, {
         on: cmd.on,
         brightness: cmd.brightness,
       });
@@ -190,28 +202,25 @@ export class DeviceService extends EventEmitter {
     }
 
     // KNX blind devices
+    if (cmd.blindAction !== undefined) {
+      const clampedSteps =
+        cmd.steps !== undefined ? Math.max(1, Math.min(10, Math.round(cmd.steps))) : 1;
+      await this.knxService.controlBlind(id, cmd.blindAction, clampedSteps);
+      return getSmartDevice(id)!;
+    }
+
     if (cmd.slatAngle !== undefined) {
       const clampedAngle = Math.max(0, Math.min(100, Math.round(cmd.slatAngle)));
       const current = getSmartDevice(id)!;
       const currentAngle = current.state.slatAngle ?? 0;
       const delta = clampedAngle - currentAngle;
-      const stepAction: BlindAction = delta >= 0 ? 'stepDown' : 'stepUp';
-
-      updateBlindState(id, { slatPos: clampedAngle });
-      updateCustomDeviceState(id, { slatAngle: clampedAngle });
-      if (id === 'blinds-all') {
-        updateBlindState('blind-west', { slatPos: clampedAngle });
-        updateBlindState('blind-south', { slatPos: clampedAngle });
+      if (delta === 0) {
+        return current;
       }
 
-      await globalKnxService.controlBlind(id, stepAction);
-      const updated = getSmartDevice(id)!;
-      this.emit('device-state', updated);
-      return updated;
-    }
-
-    if (cmd.blindAction !== undefined) {
-      await globalKnxService.controlBlind(id, cmd.blindAction);
+      const stepAction: BlindAction = delta > 0 ? 'stepDown' : 'stepUp';
+      const stepCount = Math.max(1, Math.min(10, Math.round(Math.abs(delta) / 5)));
+      await this.knxService.controlBlind(id, stepAction, stepCount);
       return getSmartDevice(id)!;
     }
 

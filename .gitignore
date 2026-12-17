@@ -298,3 +298,8 @@ data/csa-graph-cache.*
 # Local hardware/lab setup & credentials
 docs/hardware-setup.md
 docs/presence-and-backlight-setup.md
+private/
+
+# Python bytecode
+__pycache__/
+*.pyc

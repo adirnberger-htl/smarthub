@@ -279,6 +279,12 @@ let eventSource: EventSource | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let listenerAttached = false
 
+let blindStepDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let pendingBlindSteps = 0
+let lastBlindStepDispatchAt = 0
+const BLIND_STEP_DEBOUNCE_MS = 250
+const BLIND_SSE_SETTLE_MS = 1200
+
 const knobDebounceState = new Map<
   string,
   {
@@ -518,8 +524,10 @@ export function useDeviceOsd() {
       if (dev.state.brightness !== undefined) {
         state.value.deskBrightness = dev.state.brightness
       }
-    } else if (dev.id === 'blinds-all' || dev.id === 'blind-west') {
-      if (dev.state.slatAngle !== undefined) {
+    } else if (dev.id === 'blinds-all') {
+      const settling =
+        pendingBlindSteps !== 0 || Date.now() - lastBlindStepDispatchAt < BLIND_SSE_SETTLE_MS
+      if (!settling && dev.state.slatAngle !== undefined) {
         state.value.blindAngle = dev.state.slatAngle
       }
     }
@@ -563,7 +571,49 @@ export function useDeviceOsd() {
     }, idleWaitMs)
   }
 
-  function flushPendingKnobCommands() {
+  function clearPendingBlindSteps() {
+    if (blindStepDebounceTimer) {
+      clearTimeout(blindStepDebounceTimer)
+      blindStepDebounceTimer = null
+    }
+    pendingBlindSteps = 0
+  }
+
+  function flushPendingBlindSteps() {
+    if (blindStepDebounceTimer) {
+      clearTimeout(blindStepDebounceTimer)
+      blindStepDebounceTimer = null
+    }
+    const deltaSteps = pendingBlindSteps
+    pendingBlindSteps = 0
+    if (deltaSteps === 0) return
+
+    const blindAction = deltaSteps > 0 ? 'stepDown' : 'stepUp'
+    const steps = Math.max(1, Math.min(10, Math.abs(deltaSteps)))
+    lastBlindStepDispatchAt = Date.now()
+    api
+      .sendDeviceCommand('blinds-all', { blindAction, steps })
+      .then(applySingleDeviceState)
+      .catch(() => {})
+  }
+
+  function queueBlindStep(dir: 1 | -1) {
+    pendingBlindSteps += dir
+    if (blindStepDebounceTimer) {
+      clearTimeout(blindStepDebounceTimer)
+    }
+    blindStepDebounceTimer = setTimeout(() => {
+      blindStepDebounceTimer = null
+      flushPendingBlindSteps()
+    }, BLIND_STEP_DEBOUNCE_MS)
+  }
+
+  function flushPendingKnobCommands(options?: { cancelBlindSteps?: boolean }) {
+    if (options?.cancelBlindSteps) {
+      clearPendingBlindSteps()
+    } else {
+      flushPendingBlindSteps()
+    }
     if (knobDebounceState.size === 0) return
     const entries = Array.from(knobDebounceState.entries())
     knobDebounceState.clear()
@@ -665,6 +715,7 @@ export function useDeviceOsd() {
   }
 
   function executeBlindMove(direction: 'up' | 'down') {
+    lastBlindStepDispatchAt = 0
     const dev = state.value.devices['blinds-all']
     if (dev) dev.state.lastAction = direction
     state.value.isStandalone = false
@@ -856,7 +907,7 @@ export function useDeviceOsd() {
         dev.state.lastAction = dir > 0 ? 'stepDown' : 'stepUp'
       }
       resetAutoHideTimer()
-      dispatchKnobCommandDebounced('blinds-all', { slatAngle: nextAngle })
+      queueBlindStep(dir)
       return
     }
 
@@ -902,7 +953,9 @@ export function useDeviceOsd() {
   }
 
   function triggerAction(action: OsdHardwareAction) {
-    if (action !== 'knob_cw' && action !== 'knob_ccw') {
+    if (action === 'btn2_blinds_up' || action === 'btn3_blinds_down') {
+      flushPendingKnobCommands({ cancelBlindSteps: true })
+    } else if (action !== 'knob_cw' && action !== 'knob_ccw') {
       flushPendingKnobCommands()
     }
 
@@ -1025,6 +1078,7 @@ export function useDeviceOsd() {
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    if (e.repeat) return
     const target = e.target as HTMLElement | null
     if (
       target &&

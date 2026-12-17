@@ -2,7 +2,28 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useRuntimeConfig } from '#app'
-import { useSettings } from '../composables/use-settings.js'
+import {
+  useSettings,
+  DEFAULT_PRESENCE_SETTINGS,
+  type PresenceSettings,
+} from '../composables/use-settings.js'
+import {
+  derivePreWakeCm,
+  STAY_AWAKE_PRESETS,
+  BRIGHTNESS_COMFORT_PRESETS,
+  BRIGHTNESS_COMFORT_LIST,
+  ROI_CONE_PRESETS,
+  ROI_CONE_LIST,
+  matchStayAwakePreset,
+  matchBrightnessComfortPreset,
+  matchRoiPreset,
+  formatWakeDistanceMeters,
+  formatGraceShort,
+  formatRoiSummary,
+  formatAdvancedSummary,
+  type BrightnessComfortPresetKey,
+  type RoiConePresetKey,
+} from '../utils/presence-presets'
 import { useSmarthubApi } from '../composables/use-smarthub-api.js'
 import { useRoutineComparison } from '../composables/use-routine-comparison.js'
 import {
@@ -108,19 +129,22 @@ const { getComparison: getRoutineComparison } = useRoutineComparison({
 })
 
 const expandedRoutineId = ref<string | null>(null)
-
-watch(
-  () => routines.value,
-  (list) => {
-    if (list && list.length > 0 && !expandedRoutineId.value) {
-      expandedRoutineId.value = list[0].id
-    }
-  },
-  { immediate: true }
-)
+const expandedAdvancedIds = ref<Record<string, boolean>>({})
 
 function toggleRoutineExpanded(id: string) {
   expandedRoutineId.value = expandedRoutineId.value === id ? null : id
+}
+
+function toggleAdvancedExpanded(id: string) {
+  expandedAdvancedIds.value[id] = !expandedAdvancedIds.value[id]
+}
+
+function formatAdvancedSummary(item: any): string {
+  const start = item.startTime || '--:--'
+  const end = item.endTime || '--:--'
+  const alarmCount = Array.isArray(item.alarms) ? item.alarms.length : 0
+  const alarmLabel = alarmCount === 1 ? '1 alarm' : `${alarmCount} alarms`
+  return `${start}–${end} · ${alarmLabel}`
 }
 
 async function addNewRoutine() {
@@ -133,8 +157,9 @@ async function addNewRoutine() {
 async function handleDeleteRoutine(id: string) {
   await removeRoutineItem(id)
   if (expandedRoutineId.value === id) {
-    expandedRoutineId.value = routines.value[0]?.id || null
+    expandedRoutineId.value = null
   }
+  delete expandedAdvancedIds.value[id]
 }
 
 function formatActiveDays(days?: number[]): string {
@@ -176,18 +201,18 @@ const daysOfWeek = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
 
 const googleConnected = ref(false)
 const googleEmail = ref<string | null>(null)
+const userEmail = ref<string | null>(null)
 const statusMessage = ref('')
 const loadingStatus = ref(true)
 
 const config = useRuntimeConfig()
 const apiBase = String(config.public.apiBaseUrl || '').replace(/\/$/, '')
 
-
-
 const refreshGoogleStatus = async () => {
   loadingStatus.value = true
   try {
     const me = await fetchMe()
+    userEmail.value = me.user?.email ?? null
     googleConnected.value = me.googleConnected
     googleEmail.value = me.googleEmail
   } catch {
@@ -208,16 +233,18 @@ const handleLogout = async () => {
 }
 
 const toastMessage = ref('')
-let toastTimeout: any = null
-function showToast(msg: string) {
+const toastType = ref<'success' | 'error'>('success')
+let toastTimeout: ReturnType<typeof setTimeout> | null = null
+function showToast(msg: string, type: 'success' | 'error' = 'success') {
   toastMessage.value = msg
+  toastType.value = type
   if (toastTimeout) clearTimeout(toastTimeout)
   toastTimeout = setTimeout(() => { toastMessage.value = '' }, 6000)
 }
 
 async function autoConfigure(item: any) {
-  if (!item.destination) { alert('Please set a destination first.'); return; }
-  if (!item.startAddress) { alert('Please set a start address first.'); return; }
+  if (!item.destination) { showToast('Please set a destination first.', 'error'); return; }
+  if (!item.startAddress) { showToast('Please set a start address first.', 'error'); return; }
 
   try {
     let destCoords = item.destCoords?.address === item.destination ? item.destCoords : undefined
@@ -302,7 +329,7 @@ async function autoConfigure(item: any) {
     }
 
   } catch (e) {
-    alert(e instanceof Error ? e.message : String(e))
+    showToast(e instanceof Error ? e.message : String(e), 'error')
   }
 }
 
@@ -312,6 +339,163 @@ function toggleDevOverlay(e: Event) {
   saveGlobalSettings()
   showToast(target.checked ? 'Dev status overlay enabled' : 'Dev status overlay disabled')
 }
+
+let presenceSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+const isAdvancedTimingOpen = ref(false)
+const isRoiOpen = ref(false)
+
+const presenceSettings = computed<PresenceSettings>(() => {
+  if (!globalSettings.value.presence) {
+    globalSettings.value.presence = { ...DEFAULT_PRESENCE_SETTINGS }
+  }
+  return globalSettings.value.presence
+})
+
+const activeStayAwakePreset = computed(() =>
+  matchStayAwakePreset(presenceSettings.value.graceSeconds)
+)
+
+const activeBrightnessComfortPreset = computed(() =>
+  matchBrightnessComfortPreset(presenceSettings.value)
+)
+
+const activeRoiPreset = computed(() => matchRoiPreset(presenceSettings.value))
+
+const advancedTimingSummary = computed(() =>
+  formatAdvancedSummary(presenceSettings.value)
+)
+
+const roiSummary = computed(() => formatRoiSummary(presenceSettings.value))
+
+function schedulePresenceSave() {
+  if (presenceSaveTimer) clearTimeout(presenceSaveTimer)
+  presenceSaveTimer = setTimeout(() => {
+    presenceSaveTimer = null
+    saveGlobalSettings()
+  }, 250)
+}
+
+function togglePresenceEnabled(e: Event) {
+  const checked = (e.target as HTMLInputElement).checked
+  presenceSettings.value.enabled = checked
+  saveGlobalSettings()
+  showToast(checked ? 'Presence auto-wake enabled' : 'Presence auto-wake disabled')
+}
+
+function toggleRoutineWakeEnabled(e: Event) {
+  const checked = (e.target as HTMLInputElement).checked
+  presenceSettings.value.routineWakeEnabled = checked
+  saveGlobalSettings()
+}
+
+function toggleWakeFadeEnabled(e: Event) {
+  const checked = (e.target as HTMLInputElement).checked
+  presenceSettings.value.wakeFadeEnabled = checked
+  saveGlobalSettings()
+}
+
+function setAutoBrightnessMode(autoEnabled: boolean) {
+  if (presenceSettings.value.autoBrightnessEnabled === autoEnabled) return
+  presenceSettings.value.autoBrightnessEnabled = autoEnabled
+  saveGlobalSettings()
+}
+
+function updateSimpleWakeDistance(rawValue: string) {
+  const parsed = parseInt(rawValue, 10)
+  if (!Number.isFinite(parsed)) return
+  const p = presenceSettings.value
+  p.activeDistanceCm = parsed
+  p.preWakeDistanceCm = derivePreWakeCm(parsed)
+  schedulePresenceSave()
+}
+
+function selectStayAwakePreset(seconds: number) {
+  if (presenceSettings.value.graceSeconds === seconds) return
+  presenceSettings.value.graceSeconds = seconds
+  saveGlobalSettings()
+}
+
+function selectBrightnessComfortPreset(key: BrightnessComfortPresetKey) {
+  const preset = BRIGHTNESS_COMFORT_PRESETS[key]
+  const p = presenceSettings.value
+  p.minBrightness = preset.minBrightness
+  p.maxBrightness = preset.maxBrightness
+  p.wakeFadeDurationMs = preset.wakeFadeDurationMs
+  saveGlobalSettings()
+}
+
+function selectRoiConePreset(key: RoiConePresetKey) {
+  const preset = ROI_CONE_PRESETS[key]
+  const p = presenceSettings.value
+  p.roiWidth = preset.roiWidth
+  p.roiHeight = preset.roiHeight
+  p.roiOffsetX = preset.roiOffsetX
+  p.roiOffsetY = preset.roiOffsetY
+  saveGlobalSettings()
+}
+
+type NumericPresenceField =
+  | 'activeDistanceCm'
+  | 'preWakeDistanceCm'
+  | 'preWakeAbortMs'
+  | 'graceSeconds'
+  | 'cooldownSeconds'
+  | 'roiWidth'
+  | 'roiHeight'
+  | 'roiOffsetX'
+  | 'roiOffsetY'
+  | 'wakeFadeDurationMs'
+  | 'minBrightness'
+  | 'maxBrightness'
+  | 'manualBrightness'
+
+function updatePresenceNumeric(field: NumericPresenceField, rawValue: string) {
+  const parsed = parseInt(rawValue, 10)
+  if (!Number.isFinite(parsed)) return
+  const p = presenceSettings.value
+  p[field] = parsed
+  if (field === 'activeDistanceCm' && p.preWakeDistanceCm < p.activeDistanceCm) {
+    p.preWakeDistanceCm = p.activeDistanceCm
+  }
+  if (field === 'preWakeDistanceCm' && p.preWakeDistanceCm < p.activeDistanceCm) {
+    p.preWakeDistanceCm = p.activeDistanceCm
+  }
+  if (field === 'minBrightness' && p.maxBrightness < p.minBrightness) {
+    p.maxBrightness = p.minBrightness
+  }
+  if (field === 'maxBrightness' && p.maxBrightness < p.minBrightness) {
+    p.maxBrightness = p.minBrightness
+  }
+  schedulePresenceSave()
+}
+
+function resetPresenceDefaults() {
+  globalSettings.value.presence = {
+    ...DEFAULT_PRESENCE_SETTINGS,
+    version: presenceSettings.value.version,
+  }
+  saveGlobalSettings()
+  showToast('Presence settings reset to defaults')
+}
+
+const roiPreviewRect = computed(() => {
+  const p = presenceSettings.value
+  const w = Math.max(4, Math.min(16, Math.round(p.roiWidth)))
+  const h = Math.max(4, Math.min(16, Math.round(p.roiHeight)))
+  const rawLeft = Math.floor(8 + p.roiOffsetX - w / 2)
+  const leftCol = Math.max(0, Math.min(16 - w, rawLeft))
+  const rawTop = Math.floor(8 - p.roiOffsetY - h / 2)
+  const topRow = Math.max(0, Math.min(16 - h, rawTop))
+  return {
+    leftPct: (leftCol / 16) * 100,
+    topPct: (topRow / 16) * 100,
+    widthPct: (w / 16) * 100,
+    heightPct: (h / 16) * 100,
+    centerLeftPct: ((leftCol + w / 2) / 16) * 100,
+    centerTopPct: ((topRow + h / 2) / 16) * 100,
+  }
+})
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
@@ -339,157 +523,42 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  if (toastTimeout) clearTimeout(toastTimeout)
+  if (presenceSaveTimer) clearTimeout(presenceSaveTimer)
 })
 </script>
 
 <template>
   <div class="settings-page">
     <transition name="toast-slide">
-      <div v-if="toastMessage" class="ios-toast">
-        <div class="ios-toast-icon"><i class="fa-solid fa-circle-check" style="color: var(--weather-dest-color);"></i></div>
+      <div
+        v-if="toastMessage"
+        class="ios-toast"
+        :class="`ios-toast--${toastType}`"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="ios-toast-icon">
+          <span v-if="toastType === 'error'" key="toast-err"><i class="fa-solid fa-circle-exclamation"></i></span>
+          <span v-else key="toast-ok"><i class="fa-solid fa-circle-check"></i></span>
+        </div>
         <div class="ios-toast-text">{{ toastMessage }}</div>
       </div>
     </transition>
     <div class="settings-left">
       <div class="settings-page-header">
-        <button class="back-btn-premium" @click="handleBack">
+        <button type="button" class="back-btn-premium" @click="handleBack">
           <i class="fa-solid fa-arrow-left"></i>
           {{ activeSection === 'hardware' ? 'Back to Settings' : 'Back to Dashboard' }}
         </button>
         <h2>{{ activeSection === 'hardware' ? 'Hardware Keypad & Knob' : 'Settings' }}</h2>
       </div>
 
+      <!-- 1. Your Routines (Primary Section) -->
       <section v-if="activeSection === 'general'" class="routines-section">
         <div class="routines-section-header">
-          <h3><i class="fa-solid fa-display" style="color: var(--color-primary); margin-right: 8px;"></i>Dashboard View</h3>
-        </div>
-        <div class="routine-card">
-          <div class="routine-card__body" style="padding: 16px 20px;">
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between;">
-              <div class="routine-card__field">
-                <label class="field-label" style="font-size: 0.95rem; color: var(--text-primary-strong); margin: 0; text-transform: none; letter-spacing: normal;">Clock Type</label>
-                <p class="helper-text" style="margin-top: 4px;">Choose how the time is displayed on your dashboard.</p>
-              </div>
-              <div class="transport-segment" style="min-width: 200px; justify-content: center;">
-                <button 
-                  type="button"
-                  class="segment-btn" 
-                  :class="{ active: globalSettings.clockType === 'digital' }"
-                  style="flex: 1; text-align: center;"
-                  @click="() => { getGlobalSettings().clockType = 'digital'; saveGlobalSettings() }"
-                >
-                  Digital
-                </button>
-                <button 
-                  type="button"
-                  class="segment-btn" 
-                  :class="{ active: globalSettings.clockType === 'analog' }"
-                  style="flex: 1; text-align: center;"
-                  @click="() => { getGlobalSettings().clockType = 'analog'; saveGlobalSettings() }"
-                >
-                  Analog
-                </button>
-              </div>
-            </div>
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between; margin-top: 16px; border-top: 1px solid var(--border-light); padding-top: 16px;">
-              <div class="routine-card__field">
-                <label class="field-label" style="font-size: 0.95rem; color: var(--text-primary-strong); margin: 0; text-transform: none; letter-spacing: normal;">Information Cycle Speed</label>
-                <p class="helper-text" style="margin-top: 4px;">Set how fast the dashboard cycles through upcoming connections.</p>
-              </div>
-              <div style="display: flex; flex-direction: column; align-items: center; width: 200px; gap: 8px;">
-                <input 
-                  type="range" 
-                  min="1" 
-                  max="5" 
-                  :value="displaySpeedNumber" 
-                  @input="(e) => { displaySpeedNumber = parseInt((e.target as HTMLInputElement).value) }" 
-                  class="premium-slider"
-                  style="width: 100%;"
-                />
-                <span style="font-size: 0.85rem; color: var(--color-primary); font-weight: 600;">{{ currentDisplaySpeedLabel }}</span>
-              </div>
-            </div>
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between; margin-top: 16px; border-top: 1px solid var(--border-light); padding-top: 16px;">
-              <div class="routine-card__field">
-                <label class="field-label" style="font-size: 0.95rem; color: var(--text-primary-strong); margin: 0; text-transform: none; letter-spacing: normal;">Weather Location</label>
-                <p class="helper-text" style="margin-top: 4px;">Set your default city for local weather updates.</p>
-              </div>
-              <div style="width: 200px;">
-                <AddressAutocomplete 
-                  v-model="globalSettings.weatherLocation"
-                  placeholder="e.g. Linz, Austria"
-                  @update:modelValue="saveGlobalSettings"
-                />
-              </div>
-            </div>
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between; margin-top: 16px; border-top: 1px solid var(--border-light); padding-top: 16px;">
-              <div class="routine-card__field">
-                <label class="field-label" style="font-size: 0.95rem; color: var(--text-primary-strong); margin: 0; text-transform: none; letter-spacing: normal;">Theme Appearance</label>
-                <p class="helper-text" style="margin-top: 4px;">Switch between light and dark mode, or set an automatic schedule.</p>
-              </div>
-              <div class="transport-segment" style="min-width: 200px; justify-content: center;">
-                <button 
-                  type="button"
-                  class="segment-btn" 
-                  :class="{ active: globalSettings.theme === 'light' }"
-                  style="flex: 1; text-align: center;"
-                  @click="() => { getGlobalSettings().theme = 'light'; saveGlobalSettings() }"
-                >
-                  <i class="fa-solid fa-sun" style="margin-right: 6px;"></i> Light
-                </button>
-                <button 
-                  type="button"
-                  class="segment-btn" 
-                  :class="{ active: globalSettings.theme === 'dark' }"
-                  style="flex: 1; text-align: center;"
-                  @click="() => { getGlobalSettings().theme = 'dark'; saveGlobalSettings() }"
-                >
-                  <i class="fa-solid fa-moon" style="margin-right: 6px;"></i> Dark
-                </button>
-                <button 
-                  type="button"
-                  class="segment-btn" 
-                  :class="{ active: globalSettings.theme === 'auto' }"
-                  style="flex: 1; text-align: center;"
-                  @click="() => { getGlobalSettings().theme = 'auto'; saveGlobalSettings() }"
-                >
-                  <i class="fa-solid fa-clock" style="margin-right: 6px;"></i> Auto
-                </button>
-              </div>
-            </div>
-            
-            <div v-if="globalSettings.theme === 'auto'" class="routine-card__row" style="margin-top: 12px; align-items: center; justify-content: space-between; padding-top: 12px; border-top: 1px dashed var(--border-light);">
-              <div class="routine-card__field">
-                <label class="field-label" style="font-size: 0.85rem; color: var(--text-secondary);">Light Mode Starts</label>
-                <TimePicker 
-                  :model-value="globalSettings.themeSchedule?.light || '07:00'"
-                  @update:model-value="(val) => { 
-                    if (!globalSettings.themeSchedule) globalSettings.themeSchedule = { light: '07:00', dark: '19:00' };
-                    globalSettings.themeSchedule.light = val;
-                    saveGlobalSettings();
-                  }"
-                />
-              </div>
-              <div class="routine-card__field">
-                <label class="field-label" style="font-size: 0.85rem; color: var(--text-secondary);">Dark Mode Starts</label>
-                <TimePicker 
-                  :model-value="globalSettings.themeSchedule?.dark || '19:00'"
-                  @update:model-value="(val) => { 
-                    if (!globalSettings.themeSchedule) globalSettings.themeSchedule = { light: '07:00', dark: '19:00' };
-                    globalSettings.themeSchedule.dark = val;
-                    saveGlobalSettings();
-                  }"
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section v-if="activeSection === 'general'" class="routines-section">
-        <div class="routines-section-header">
-          <h3><i class="fa-solid fa-clock" style="color: var(--color-primary); margin-right: 8px;"></i>Your Routines</h3>
-          <button class="add-routine-btn-premium" @click="addNewRoutine">+ New Routine</button>
+          <h3><i class="fa-solid fa-clock section-heading-icon"></i>Your Routines</h3>
+          <button type="button" class="add-routine-btn-premium" @click="addNewRoutine">+ New Routine</button>
         </div>
 
         <div v-if="!routines || routines.length === 0" class="routines-empty-state">
@@ -497,15 +566,15 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="routines-accordion" v-else>
-          <div 
-            v-for="(item, idx) in routines" 
-            :key="item.id" 
+          <div
+            v-for="(item, idx) in routines"
+            :key="item.id"
             class="routine-card routine-card--accordion"
             :class="{ 'routine-card--expanded': expandedRoutineId === item.id }"
           >
             <!-- Accordion Header -->
-            <div 
-              class="routine-card__header routine-card__header--accordion" 
+            <div
+              class="routine-card__header routine-card__header--accordion"
               role="button"
               :aria-expanded="expandedRoutineId === item.id"
               tabindex="0"
@@ -514,13 +583,13 @@ onBeforeUnmount(() => {
             >
               <div class="accordion-header__main">
                 <div class="accordion-header__title-group">
-                  <svg 
-                    class="accordion-chevron" 
-                    viewBox="0 0 24 24" 
-                    fill="none" 
-                    stroke="currentColor" 
-                    stroke-width="2.5" 
-                    stroke-linecap="round" 
+                  <svg
+                    class="accordion-chevron"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.5"
+                    stroke-linecap="round"
                     stroke-linejoin="round"
                     aria-hidden="true"
                   >
@@ -531,8 +600,8 @@ onBeforeUnmount(() => {
 
                 <div class="accordion-header__meta">
                   <span class="routine-badge routine-badge--mode" :class="'routine-badge--' + (item.transportMode || 'bus')">
-                    <i v-if="item.transportMode === 'car'" class="fa-solid fa-car"></i>
-                    <i v-else class="fa-solid fa-bus"></i>
+                    <span v-if="item.transportMode === 'car'" key="mode-car"><i class="fa-solid fa-car"></i></span>
+                    <span v-else key="mode-bus"><i class="fa-solid fa-bus"></i></span>
                     <span>{{ item.transportMode === 'car' ? 'Car' : 'Transit' }}</span>
                   </span>
 
@@ -545,275 +614,995 @@ onBeforeUnmount(() => {
                     <i class="fa-regular fa-clock"></i>
                     <span>{{ item.arrivalTime }}</span>
                   </span>
-
-                  <!-- Commute Comparison Indicator -->
-                  <div 
-                    v-if="getRoutineComparison(item.id)?.state && getRoutineComparison(item.id).state !== 'idle'" 
-                    class="commute-comparison-indicator"
-                    :class="'commute-comparison-indicator--' + getRoutineComparison(item.id).state"
-                    role="status"
-                    aria-live="polite"
-                    @click.stop
-                  >
-                    <span v-if="getRoutineComparison(item.id).state === 'loading'" class="comparison-spinner">
-                      <i class="fa-solid fa-circle-notch fa-spin"></i>
-                    </span>
-                    <span v-else-if="getRoutineComparison(item.id).state === 'car_faster'" class="comparison-icon">
-                      <i class="fa-solid fa-car"></i>
-                    </span>
-                    <span v-else-if="getRoutineComparison(item.id).state === 'transit_faster'" class="comparison-icon">
-                      <i class="fa-solid fa-bus"></i>
-                    </span>
-                    <span v-else-if="getRoutineComparison(item.id).state === 'similar'" class="comparison-icon">
-                      <i class="fa-solid fa-scale-balanced"></i>
-                    </span>
-                    <span v-else class="comparison-icon">
-                      <i class="fa-solid fa-circle-info"></i>
-                    </span>
-
-                    <span class="comparison-text">
-                      {{ getRoutineComparison(item.id).displayText }}
-                    </span>
-                  </div>
                 </div>
-              </div>
-
-              <div class="accordion-header__actions" @click.stop>
-                <button 
-                  class="delete-routine-btn" 
-                  @click.stop="handleDeleteRoutine(item.id)" 
-                  aria-label="Delete routine"
-                  type="button"
-                >
-                  Delete
-                </button>
               </div>
             </div>
 
-            <!-- Accordion Body -->
-            <div v-show="expandedRoutineId === item.id" class="routine-card__body">
-              <div class="routine-card__section">
-                <div class="routine-card__field">
-                  <label class="field-label">Routine Name</label>
-                  <input 
-                    type="text" 
-                    class="routine-name-input" 
-                    :value="item.name || ''"
-                    placeholder="e.g. Work Commute"
-                    @change="(e) => { item.name = (e.target as HTMLInputElement).value; updateRoutineItem(item); }"
-                  />
-                </div>
-              </div>
-
-              <div class="routine-card__section">
-                <label class="field-label">Commute Transport Mode</label>
-                <div class="transport-segment">
-                  <button 
-                    type="button" 
-                    class="segment-btn" 
-                    :class="{ active: item.transportMode === 'bus' }"
-                    @click="item.transportMode = 'bus'; updateRoutineItem(item)"
-                  ><i class="fa-solid fa-bus" style="margin-right: 4px;"></i>Public Transport</button>
-                  <button 
-                    type="button" 
-                    class="segment-btn" 
-                    :class="{ active: item.transportMode === 'car' }"
-                    @click="item.transportMode = 'car'; updateRoutineItem(item)"
-                  ><i class="fa-solid fa-car" style="margin-right: 4px;"></i>Car</button>
-                </div>
-              </div>
-
-              <div class="routine-card__section">
-                <label class="field-label">Active on days</label>
-                <div class="days-pill-container">
-                  <button 
-                    v-for="(dayStr, idx) in daysOfWeek" 
-                    :key="idx" 
-                    class="day-pill" 
-                    :class="{ 'day-pill--active': item.activeDays?.includes(idx) }"
-                    @click="toggleDay(item, idx)"
-                  >
-                    {{ dayStr }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="routine-card__section">
-                <label class="field-label">Target Arrival Time</label>
-                <p class="helper-text">The router will find a connection that gets you to the destination by this time.</p>
-                <div class="routine-card__row" style="align-items: center; gap: 12px; margin-top: 4px; display: flex; width: 100%;">
-                  <TimePicker 
-                    :model-value="item.arrivalTime"
-                    @update:model-value="(val) => { 
-                      item.arrivalTime = val;
-                      if (item.startTime > val) item.startTime = val;
-                      if (item.endTime < val) item.endTime = val;
-                      updateRoutineItem(item);
-                    }"
-                  />
-                  <button class="auto-configure-btn" @click="autoConfigure(item)">
-                    <i class="fa-solid fa-wand-magic-sparkles" style="margin-right: 6px;"></i>Auto-Configure
-                  </button>
-                </div>
-              </div>
-
-              <div class="routine-card__section" style="margin-top: 8px;">
-                <label class="field-label">Dashboard Visibility Window</label>
-                <p class="helper-text">When should this routine be displayed on your dashboard?</p>
-                <div class="routine-card__row" style="align-items: center; gap: 12px; margin-top: 4px;">
-                  <TimePicker 
-                    :model-value="item.startTime"
-                    :max-time="item.arrivalTime"
-                    @update:model-value="(val) => { 
-                      item.startTime = val;
-                      updateRoutineItem(item);
-                    }"
-                  />
-                  <span style="color: var(--text-muted); font-weight: 500;">to</span>
-                  <TimePicker 
-                    :model-value="item.endTime"
-                    :min-time="item.arrivalTime"
-                    @update:model-value="(val) => { 
-                      item.endTime = val;
-                      updateRoutineItem(item);
-                    }"
-                  />
-                </div>
-              </div>
-
-              <div class="routine-card__section">
-                <div class="routine-card__field">
-                  <label class="field-label">Start Address</label>
-                  <AddressAutocomplete 
-                    :model-value="item.startAddress" 
-                    @update:model-value="(val) => {
-                      if (item.startAddress !== val) {
-                        item.startAddress = val;
-                        item.startCoords = undefined;
-                        updateRoutineItem(item);
-                      }
-                    }"
-                    placeholder="e.g. Central Station" 
-                  />
-                </div>
-                <div class="routine-card__field">
-                  <label class="field-label">Destination Address</label>
-                  <AddressAutocomplete 
-                    :model-value="item.destination" 
-                    @update:model-value="(val) => {
-                      if (item.destination !== val) {
-                        item.destination = val;
-                        item.destCoords = undefined;
-                        updateRoutineItem(item);
-                      }
-                    }"
-                    placeholder="e.g. City Center" 
-                  />
-                </div>
-              </div>
-
-              <div class="routine-card__section">
-                <div class="alarms-header">
-                  <label class="field-label">Linked Alarms</label>
-                  <button class="add-alarm-btn" @click="addAlarm(item); updateRoutineItem(item)">+ Add Alarm</button>
-                </div>
-                <div class="alarms-list" v-if="item.alarms && item.alarms.length > 0">
-                  <div v-for="alarm in item.alarms" :key="alarm.id" class="alarm-pill">
-                    <TimePicker 
-                      :model-value="alarm.time"
-                      @update:model-value="(val) => { alarm.time = val; updateRoutineItem(item) }"
-                    />
-                    <label class="alarm-toggle">
-                      <input 
-                        type="checkbox" 
-                        :checked="alarm.enabled"
-                        @change="(e) => { alarm.enabled = (e.target as HTMLInputElement).checked; updateRoutineItem(item) }"
+            <!-- Accordion Body with Smooth CSS Grid Transition -->
+            <div
+              class="routine-accordion-panel"
+              :class="{ 'routine-accordion-panel--open': expandedRoutineId === item.id }"
+              :aria-hidden="expandedRoutineId !== item.id"
+            >
+              <div class="routine-accordion-panel__inner">
+                <div class="routine-card__body">
+                  <div class="routine-card__section">
+                    <div class="routine-card__field">
+                      <label class="field-label">Routine Name</label>
+                      <input
+                        type="text"
+                        class="routine-name-input"
+                        :value="item.name || ''"
+                        placeholder="e.g. Work Commute"
+                        @change="(e) => { item.name = (e.target as HTMLInputElement).value; updateRoutineItem(item); }"
                       />
-                      <span class="slider"></span>
-                    </label>
-                    <button class="remove-alarm-btn" @click="removeAlarm(item, alarm.id); updateRoutineItem(item)"><i class="fa-solid fa-xmark"></i></button>
+                    </div>
+                  </div>
+
+                  <div class="routine-card__section">
+                    <label class="field-label">Commute Transport Mode</label>
+                    <div class="transport-segment transport-segment--mode">
+                      <button
+                        type="button"
+                        class="segment-btn segment-btn--mode segment-btn--bus"
+                        :class="{
+                          active: item.transportMode === 'bus',
+                          'segment-btn--faster': getRoutineComparison(item.id).fasterMode === 'bus'
+                        }"
+                        @click="item.transportMode = 'bus'; updateRoutineItem(item)"
+                      >
+                        <span class="segment-btn__label">
+                          <i class="fa-solid fa-bus"></i>
+                          <span>Public Transport</span>
+                        </span>
+                        <span
+                          v-if="getRoutineComparison(item.id).state !== 'idle'"
+                          class="segment-btn__meta"
+                          :class="{ 'segment-btn__meta--faster': getRoutineComparison(item.id).fasterMode === 'bus' }"
+                        >
+                          <span v-if="getRoutineComparison(item.id).state === 'loading'" key="bus-loading" class="segment-btn__icon-wrap">
+                            <i class="fa-solid fa-circle-notch fa-spin segment-btn__spinner" aria-hidden="true"></i>
+                          </span>
+                          <span v-else-if="getRoutineComparison(item.id).transitMinutes !== null" key="bus-dur" class="segment-btn__icon-wrap">
+                            <span v-if="getRoutineComparison(item.id).fasterMode === 'bus'" key="bus-bolt" class="segment-btn__icon-wrap">
+                              <i class="fa-solid fa-bolt segment-btn__bolt" aria-hidden="true"></i>
+                            </span>
+                            <span class="segment-btn__duration">{{ getRoutineComparison(item.id).transitMinutes }}m</span>
+                          </span>
+                          <span v-else key="bus-none" class="segment-btn__duration segment-btn__duration--muted">—</span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="segment-btn segment-btn--mode segment-btn--car"
+                        :class="{
+                          active: item.transportMode === 'car',
+                          'segment-btn--faster': getRoutineComparison(item.id).fasterMode === 'car'
+                        }"
+                        @click="item.transportMode = 'car'; updateRoutineItem(item)"
+                      >
+                        <span class="segment-btn__label">
+                          <i class="fa-solid fa-car"></i>
+                          <span>Car</span>
+                        </span>
+                        <span
+                          v-if="getRoutineComparison(item.id).state !== 'idle'"
+                          class="segment-btn__meta"
+                          :class="{ 'segment-btn__meta--faster': getRoutineComparison(item.id).fasterMode === 'car' }"
+                        >
+                          <span v-if="getRoutineComparison(item.id).state === 'loading'" key="car-loading" class="segment-btn__icon-wrap">
+                            <i class="fa-solid fa-circle-notch fa-spin segment-btn__spinner" aria-hidden="true"></i>
+                          </span>
+                          <span v-else-if="getRoutineComparison(item.id).carMinutes !== null" key="car-dur" class="segment-btn__icon-wrap">
+                            <span v-if="getRoutineComparison(item.id).fasterMode === 'car'" key="car-bolt" class="segment-btn__icon-wrap">
+                              <i class="fa-solid fa-bolt segment-btn__bolt" aria-hidden="true"></i>
+                            </span>
+                            <span class="segment-btn__duration">{{ getRoutineComparison(item.id).carMinutes }}m</span>
+                          </span>
+                          <span v-else key="car-none" class="segment-btn__duration segment-btn__duration--muted">—</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="routine-card__section">
+                    <label class="field-label">Active on days</label>
+                    <div class="days-pill-container">
+                      <button
+                        v-for="(dayStr, dayIdx) in daysOfWeek"
+                        :key="dayIdx"
+                        type="button"
+                        class="day-pill"
+                        :class="{ 'day-pill--active': item.activeDays?.includes(dayIdx) }"
+                        @click="toggleDay(item, dayIdx)"
+                      >
+                        {{ dayStr }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="routine-card__section">
+                    <label class="field-label">Target Arrival Time</label>
+                    <p class="helper-text">The router will find a connection that gets you to the destination by this time.</p>
+                    <div class="routine-arrival-row">
+                      <TimePicker
+                        :model-value="item.arrivalTime"
+                        @update:model-value="(val) => {
+                          item.arrivalTime = val;
+                          if (item.startTime > val) item.startTime = val;
+                          if (item.endTime < val) item.endTime = val;
+                          updateRoutineItem(item);
+                        }"
+                      />
+                      <button type="button" class="auto-configure-btn" @click="autoConfigure(item)">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <span>Auto-Configure</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="routine-card__section">
+                    <div class="routine-card__field">
+                      <label class="field-label">Start Address</label>
+                      <AddressAutocomplete
+                        :model-value="item.startAddress"
+                        @update:model-value="(val) => {
+                          if (item.startAddress !== val) {
+                            item.startAddress = val;
+                            item.startCoords = undefined;
+                            updateRoutineItem(item);
+                          }
+                        }"
+                        placeholder="e.g. Central Station"
+                      />
+                    </div>
+                    <div class="routine-card__field">
+                      <label class="field-label">Destination Address</label>
+                      <AddressAutocomplete
+                        :model-value="item.destination"
+                        @update:model-value="(val) => {
+                          if (item.destination !== val) {
+                            item.destination = val;
+                            item.destCoords = undefined;
+                            updateRoutineItem(item);
+                          }
+                        }"
+                        placeholder="e.g. City Center"
+                      />
+                    </div>
+                  </div>
+
+                  <!-- Collapsible Visibility Window & Alarms Disclosure -->
+                  <div class="routine-advanced">
+                    <button
+                      type="button"
+                      class="routine-advanced__toggle"
+                      :aria-expanded="!!expandedAdvancedIds[item.id]"
+                      @click="toggleAdvancedExpanded(item.id)"
+                    >
+                      <span class="routine-advanced__label">
+                        <i class="fa-solid fa-sliders"></i>
+                        <span>Visibility Window &amp; Alarms</span>
+                      </span>
+                      <span class="routine-advanced__right">
+                        <span class="routine-advanced__summary">{{ formatAdvancedSummary(item) }}</span>
+                        <svg
+                          class="accordion-chevron"
+                          :class="{ 'accordion-chevron--expanded': expandedAdvancedIds[item.id] }"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.5"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          aria-hidden="true"
+                        >
+                          <polyline points="9 18 15 12 9 6"></polyline>
+                        </svg>
+                      </span>
+                    </button>
+
+                    <div
+                      class="routine-accordion-panel routine-accordion-panel--nested"
+                      :class="{ 'routine-accordion-panel--open': expandedAdvancedIds[item.id] }"
+                      :aria-hidden="!expandedAdvancedIds[item.id]"
+                    >
+                      <div class="routine-accordion-panel__inner">
+                        <div class="routine-advanced__content">
+                          <div class="routine-card__section">
+                            <label class="field-label">Dashboard Visibility Window</label>
+                            <p class="helper-text">When should this routine be displayed on your dashboard?</p>
+                            <div class="routine-time-range">
+                              <TimePicker
+                                :model-value="item.startTime"
+                                :max-time="item.arrivalTime"
+                                @update:model-value="(val) => {
+                                  item.startTime = val;
+                                  updateRoutineItem(item);
+                                }"
+                              />
+                              <span class="routine-time-range__sep">to</span>
+                              <TimePicker
+                                :model-value="item.endTime"
+                                :min-time="item.arrivalTime"
+                                @update:model-value="(val) => {
+                                  item.endTime = val;
+                                  updateRoutineItem(item);
+                                }"
+                              />
+                            </div>
+                          </div>
+
+                          <div class="routine-card__section">
+                            <div class="alarms-header">
+                              <label class="field-label">Linked Alarms</label>
+                              <button type="button" class="add-alarm-btn" @click="addAlarm(item); updateRoutineItem(item)">+ Add Alarm</button>
+                            </div>
+                            <div class="alarms-list" v-if="item.alarms && item.alarms.length > 0">
+                              <div v-for="alarm in item.alarms" :key="alarm.id" class="alarm-pill">
+                                <TimePicker
+                                  :model-value="alarm.time"
+                                  @update:model-value="(val) => { alarm.time = val; updateRoutineItem(item) }"
+                                />
+                                <label class="alarm-toggle">
+                                  <input
+                                    type="checkbox"
+                                    :checked="alarm.enabled"
+                                    @change="(e) => { alarm.enabled = (e.target as HTMLInputElement).checked; updateRoutineItem(item) }"
+                                  />
+                                  <span class="slider"></span>
+                                </label>
+                                <button type="button" class="remove-alarm-btn" @click="removeAlarm(item, alarm.id); updateRoutineItem(item)" aria-label="Remove alarm">
+                                  <i class="fa-solid fa-xmark"></i>
+                                </button>
+                              </div>
+                            </div>
+                            <div v-else class="alarms-empty">No alarms set</div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Routine Footer Delete Row -->
+                  <div class="routine-card__footer">
+                    <button
+                      type="button"
+                      class="delete-routine-btn delete-routine-btn--footer"
+                      aria-label="Delete routine"
+                      @click="handleDeleteRoutine(item.id)"
+                    >
+                      <i class="fa-regular fa-trash-can"></i>
+                      <span>Delete Routine</span>
+                    </button>
                   </div>
                 </div>
-                <div v-else class="alarms-empty">No alarms set</div>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Hardware & Input Entry Card (General View) -->
+      <!-- 2. Dashboard & Display -->
       <section v-if="activeSection === 'general'" class="routines-section">
         <div class="routines-section-header">
-          <h3><i class="fa-solid fa-gamepad" style="color: var(--color-primary); margin-right: 8px;"></i>Hardware &amp; Input</h3>
+          <h3><i class="fa-solid fa-display section-heading-icon"></i>Dashboard &amp; Display</h3>
+        </div>
+        <div class="routine-card">
+          <div class="settings-card-body">
+            <div class="settings-row">
+              <div class="settings-row__info">
+                <label class="settings-row__title">Clock Type</label>
+                <p class="helper-text">Choose how the time is displayed on your dashboard.</p>
+              </div>
+              <div class="settings-control">
+                <div class="transport-segment">
+                  <button
+                    type="button"
+                    class="segment-btn"
+                    :class="{ active: globalSettings.clockType === 'digital' }"
+                    @click="() => { getGlobalSettings().clockType = 'digital'; saveGlobalSettings() }"
+                  >
+                    Digital
+                  </button>
+                  <button
+                    type="button"
+                    class="segment-btn"
+                    :class="{ active: globalSettings.clockType === 'analog' }"
+                    @click="() => { getGlobalSettings().clockType = 'analog'; saveGlobalSettings() }"
+                  >
+                    Analog
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-row settings-row--divided">
+              <div class="settings-row__info">
+                <label class="settings-row__title">Information Cycle Speed</label>
+                <p class="helper-text">Set how fast the dashboard cycles through upcoming connections.</p>
+              </div>
+              <div class="settings-control settings-control--slider">
+                <input
+                  type="range"
+                  min="1"
+                  max="5"
+                  :value="displaySpeedNumber"
+                  @input="(e) => { displaySpeedNumber = parseInt((e.target as HTMLInputElement).value) }"
+                  class="premium-slider"
+                />
+                <span class="slider-value-label">{{ currentDisplaySpeedLabel }}</span>
+              </div>
+            </div>
+
+            <div class="settings-row settings-row--divided">
+              <div class="settings-row__info">
+                <label class="settings-row__title">Weather Location</label>
+                <p class="helper-text">Set your default city for local weather updates.</p>
+              </div>
+              <div class="settings-control">
+                <AddressAutocomplete
+                  v-model="globalSettings.weatherLocation"
+                  placeholder="e.g. Linz, Austria"
+                  @update:modelValue="saveGlobalSettings"
+                />
+              </div>
+            </div>
+
+            <div class="settings-row settings-row--divided">
+              <div class="settings-row__info">
+                <label class="settings-row__title">Theme Appearance</label>
+                <p class="helper-text">Switch between light and dark mode, or set an automatic schedule.</p>
+              </div>
+              <div class="settings-control settings-control--wide">
+                <div class="transport-segment">
+                  <button
+                    type="button"
+                    class="segment-btn"
+                    :class="{ active: globalSettings.theme === 'light' }"
+                    @click="() => { getGlobalSettings().theme = 'light'; saveGlobalSettings() }"
+                  >
+                    <i class="fa-solid fa-sun"></i>
+                    <span>Light</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="segment-btn"
+                    :class="{ active: globalSettings.theme === 'dark' }"
+                    @click="() => { getGlobalSettings().theme = 'dark'; saveGlobalSettings() }"
+                  >
+                    <i class="fa-solid fa-moon"></i>
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="segment-btn"
+                    :class="{ active: globalSettings.theme === 'auto' }"
+                    @click="() => { getGlobalSettings().theme = 'auto'; saveGlobalSettings() }"
+                  >
+                    <i class="fa-solid fa-clock"></i>
+                    <span>Auto</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="globalSettings.theme === 'auto'" class="settings-theme-schedule">
+              <div class="routine-card__field">
+                <label class="field-label field-label--subtle">Light Mode Starts</label>
+                <TimePicker
+                  :model-value="globalSettings.themeSchedule?.light || '07:00'"
+                  @update:model-value="(val) => {
+                    if (!globalSettings.themeSchedule) globalSettings.themeSchedule = { light: '07:00', dark: '19:00' };
+                    globalSettings.themeSchedule.light = val;
+                    saveGlobalSettings();
+                  }"
+                />
+              </div>
+              <div class="routine-card__field">
+                <label class="field-label field-label--subtle">Dark Mode Starts</label>
+                <TimePicker
+                  :model-value="globalSettings.themeSchedule?.dark || '19:00'"
+                  @update:model-value="(val) => {
+                    if (!globalSettings.themeSchedule) globalSettings.themeSchedule = { light: '07:00', dark: '19:00' };
+                    globalSettings.themeSchedule.dark = val;
+                    saveGlobalSettings();
+                  }"
+                />
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div 
-          class="routine-card routine-card--nav" 
-          role="button" 
-          tabindex="0"
-          aria-label="Open Hardware Keypad and Knob Settings"
-          @click="setSection('hardware')"
-          @keydown.enter.space.prevent="setSection('hardware')"
-        >
-          <div class="routine-card__body routine-card__body--nav">
-            <div style="display: flex; align-items: center; gap: 14px;">
+        <!-- Display Wake & Brightness Card -->
+        <div class="routine-card presence-settings-card">
+          <div class="settings-card-body">
+            <div class="presence-card-header">
+              <div class="presence-card-header__title">
+                <i class="fa-solid fa-sun"></i>
+                <span>Display Wake &amp; Brightness</span>
+              </div>
+              <button
+                type="button"
+                class="presence-reset-btn"
+                @click="resetPresenceDefaults"
+              >
+                Reset defaults
+              </button>
+            </div>
+
+            <!-- Primary View: Auto-Wake Toggle -->
+            <div class="settings-row">
+              <div class="settings-row__info">
+                <label class="settings-row__title">Auto-Wake Display</label>
+                <p class="helper-text">Automatically wake and sleep the kiosk screen when you walk up.</p>
+              </div>
+              <label class="alarm-toggle">
+                <input
+                  type="checkbox"
+                  :checked="presenceSettings.enabled"
+                  @change="togglePresenceEnabled"
+                />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <!-- Primary Wake-Related Controls (muted when Auto-Wake is off) -->
+            <div class="presence-controls-group" :class="{ 'presence-controls-group--muted': !presenceSettings.enabled }">
+              <div class="settings-row settings-row--divided">
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Wake Distance</label>
+                  <p class="helper-text">
+                    Wakes the screen when you step within range. Pre-wake zone auto-adjusts ({{ formatWakeDistanceMeters(presenceSettings.preWakeDistanceCm) }}).
+                  </p>
+                </div>
+                <div class="settings-control settings-control--slider">
+                  <input
+                    type="range"
+                    min="30"
+                    max="350"
+                    step="5"
+                    :value="presenceSettings.activeDistanceCm"
+                    @input="(e) => updateSimpleWakeDistance((e.target as HTMLInputElement).value)"
+                    class="premium-slider"
+                  />
+                  <span class="slider-value-label">{{ formatWakeDistanceMeters(presenceSettings.activeDistanceCm) }}</span>
+                </div>
+              </div>
+
+              <div class="settings-row settings-row--divided presence-row--chips">
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Stay Awake</label>
+                  <p class="helper-text">How long the screen stays on after you step away.</p>
+                </div>
+                <div class="presence-chips-group" role="group" aria-label="Stay awake duration">
+                  <button
+                    v-for="preset in STAY_AWAKE_PRESETS"
+                    :key="preset.key"
+                    type="button"
+                    class="presence-chip"
+                    :class="{ 'presence-chip--active': activeStayAwakePreset === preset.key }"
+                    @click="selectStayAwakePreset(preset.seconds)"
+                  >
+                    {{ preset.label }}
+                  </button>
+                  <button
+                    v-if="activeStayAwakePreset === 'custom'"
+                    type="button"
+                    class="presence-chip presence-chip--custom"
+                    title="Edit exact duration in Fine-Tune drawer"
+                    @click="isAdvancedTimingOpen = true"
+                  >
+                    Custom ({{ formatGraceShort(presenceSettings.graceSeconds) }})
+                  </button>
+                </div>
+              </div>
+
+              <div class="settings-row settings-row--divided">
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Keep Awake During Routines</label>
+                  <p class="helper-text">Keeps the display on while any scheduled SmartHub routine is active.</p>
+                </div>
+                <label class="alarm-toggle">
+                  <input
+                    type="checkbox"
+                    :checked="presenceSettings.routineWakeEnabled"
+                    @change="toggleRoutineWakeEnabled"
+                  />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Primary Brightness & Fade Controls (stay active even when Auto-Wake is off) -->
+            <div class="presence-brightness-section">
+              <div class="settings-row settings-row--divided presence-row--chips">
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Brightness</label>
+                  <p class="helper-text">Match room lighting automatically via KNX sensors, or set a fixed level.</p>
+                </div>
+                <div class="presence-chips-group presence-chips-group--mode" role="group" aria-label="Brightness mode">
+                  <button
+                    type="button"
+                    class="presence-chip"
+                    :class="{ 'presence-chip--active': presenceSettings.autoBrightnessEnabled }"
+                    @click="setAutoBrightnessMode(true)"
+                  >
+                    Auto (Room &amp; Sun)
+                  </button>
+                  <button
+                    type="button"
+                    class="presence-chip"
+                    :class="{ 'presence-chip--active': !presenceSettings.autoBrightnessEnabled }"
+                    @click="setAutoBrightnessMode(false)"
+                  >
+                    Manual
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="presenceSettings.autoBrightnessEnabled"
+                class="settings-row settings-row--divided presence-row--chips"
+              >
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Comfort</label>
+                  <p class="helper-text">
+                    Auto-scales between {{ presenceSettings.minBrightness }}% (night) and {{ presenceSettings.maxBrightness }}% (day).
+                  </p>
+                </div>
+                <div class="presence-chips-group" role="group" aria-label="Brightness comfort preset">
+                  <button
+                    v-for="preset in BRIGHTNESS_COMFORT_LIST"
+                    :key="preset.key"
+                    type="button"
+                    class="presence-chip"
+                    :class="{ 'presence-chip--active': activeBrightnessComfortPreset === preset.key }"
+                    @click="selectBrightnessComfortPreset(preset.key)"
+                  >
+                    {{ preset.label }}
+                  </button>
+                  <button
+                    v-if="activeBrightnessComfortPreset === 'custom'"
+                    type="button"
+                    class="presence-chip presence-chip--custom"
+                    title="Edit exact brightness range in Fine-Tune drawer"
+                    @click="isAdvancedTimingOpen = true"
+                  >
+                    Custom ({{ presenceSettings.minBrightness }}–{{ presenceSettings.maxBrightness }}%)
+                  </button>
+                </div>
+              </div>
+
+              <div v-else class="settings-row settings-row--divided">
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Display Brightness</label>
+                  <p class="helper-text">Fixed backlight brightness when Auto mode is off (0–100%).</p>
+                </div>
+                <div class="settings-control settings-control--slider">
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    :value="presenceSettings.manualBrightness"
+                    @input="(e) => updatePresenceNumeric('manualBrightness', (e.target as HTMLInputElement).value)"
+                    class="premium-slider"
+                  />
+                  <span class="slider-value-label">{{ presenceSettings.manualBrightness }}%</span>
+                </div>
+              </div>
+
+              <div class="settings-row settings-row--divided">
+                <div class="settings-row__info">
+                  <label class="settings-row__title">Soft Wake Fade</label>
+                  <p class="helper-text">Fades the backlight in gently over HDMI DDC/CI when waking up.</p>
+                </div>
+                <label class="alarm-toggle">
+                  <input
+                    type="checkbox"
+                    :checked="presenceSettings.wakeFadeEnabled"
+                    @change="toggleWakeFadeEnabled"
+                  />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Collapsed-by-default Engineering Drawers -->
+            <div class="presence-drawers">
+              <!-- Drawer 1: Fine-Tune Zones, Timing & Brightness -->
+              <div class="presence-drawer">
+                <button
+                  type="button"
+                  class="presence-drawer__header"
+                  :aria-expanded="isAdvancedTimingOpen"
+                  @click="isAdvancedTimingOpen = !isAdvancedTimingOpen"
+                >
+                  <span class="presence-drawer__title">
+                    <i class="fa-solid fa-sliders"></i>
+                    <span>Fine-Tune Zones, Timing &amp; Brightness</span>
+                  </span>
+                  <span class="presence-drawer__meta">
+                    <span class="presence-drawer__badge">{{ advancedTimingSummary }}</span>
+                    <i
+                      class="fa-solid fa-chevron-down presence-drawer__chevron"
+                      :class="{ 'presence-drawer__chevron--open': isAdvancedTimingOpen }"
+                    ></i>
+                  </span>
+                </button>
+
+                <div v-if="isAdvancedTimingOpen" class="presence-drawer__content">
+                  <div class="presence-controls-group" :class="{ 'presence-controls-group--muted': !presenceSettings.enabled }">
+                    <div class="settings-row">
+                      <div class="settings-row__info">
+                        <label class="settings-row__title">Pre-Wake Zone Distance</label>
+                        <p class="helper-text">Powers the display board early as you approach ({{ presenceSettings.activeDistanceCm }}–400 cm).</p>
+                      </div>
+                      <div class="settings-control settings-control--slider">
+                        <input
+                          type="range"
+                          :min="presenceSettings.activeDistanceCm"
+                          max="400"
+                          step="5"
+                          :value="presenceSettings.preWakeDistanceCm"
+                          @input="(e) => updatePresenceNumeric('preWakeDistanceCm', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label">{{ presenceSettings.preWakeDistanceCm }} cm</span>
+                      </div>
+                    </div>
+
+                    <div class="settings-row settings-row--divided">
+                      <div class="settings-row__info">
+                        <label class="settings-row__title">Pre-Wake Abort Cutoff</label>
+                        <p class="helper-text">Cuts power if you pass by without entering the Active Zone (~2000 ms recommended).</p>
+                      </div>
+                      <div class="settings-control settings-control--slider">
+                        <input
+                          type="range"
+                          min="1000"
+                          max="2500"
+                          step="100"
+                          :value="presenceSettings.preWakeAbortMs"
+                          @input="(e) => updatePresenceNumeric('preWakeAbortMs', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label">{{ presenceSettings.preWakeAbortMs }} ms</span>
+                      </div>
+                    </div>
+
+                    <div class="settings-row settings-row--divided">
+                      <div class="settings-row__info">
+                        <label class="settings-row__title">Grace Delay (Exact)</label>
+                        <p class="helper-text">Exact time the screen stays awake after you leave (5–300 s).</p>
+                      </div>
+                      <div class="settings-control settings-control--slider">
+                        <input
+                          type="range"
+                          min="5"
+                          max="300"
+                          step="5"
+                          :value="presenceSettings.graceSeconds"
+                          @input="(e) => updatePresenceNumeric('graceSeconds', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label">{{ presenceSettings.graceSeconds }} s</span>
+                      </div>
+                    </div>
+
+                    <div class="settings-row settings-row--divided">
+                      <div class="settings-row__info">
+                        <label class="settings-row__title">Minimum OFF Cooldown</label>
+                        <p class="helper-text">Minimum off duration (&ge; 3 s) so display capacitors discharge cleanly before re-wake.</p>
+                      </div>
+                      <div class="settings-control settings-control--slider">
+                        <input
+                          type="range"
+                          min="3"
+                          max="30"
+                          step="1"
+                          :value="presenceSettings.cooldownSeconds"
+                          @input="(e) => updatePresenceNumeric('cooldownSeconds', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label">{{ presenceSettings.cooldownSeconds }} s</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="settings-row settings-row--divided">
+                    <div class="settings-row__info">
+                      <label class="settings-row__title">Wake Fade Duration</label>
+                      <p class="helper-text">Ramp duration from 0% to target brightness on wake (0–2500 ms).</p>
+                    </div>
+                    <div class="settings-control settings-control--slider">
+                      <input
+                        type="range"
+                        min="0"
+                        max="2500"
+                        step="100"
+                        :value="presenceSettings.wakeFadeDurationMs"
+                        @input="(e) => updatePresenceNumeric('wakeFadeDurationMs', (e.target as HTMLInputElement).value)"
+                        class="premium-slider"
+                      />
+                      <span class="slider-value-label">{{ presenceSettings.wakeFadeDurationMs }} ms</span>
+                    </div>
+                  </div>
+
+                  <div class="settings-row settings-row--divided">
+                    <div class="settings-row__info">
+                      <label class="settings-row__title">Minimum Brightness (Night)</label>
+                      <p class="helper-text">Gentle floor used in a dark room when Auto brightness is on (0–80%).</p>
+                    </div>
+                    <div class="settings-control settings-control--slider">
+                      <input
+                        type="range"
+                        min="0"
+                        max="80"
+                        step="1"
+                        :value="presenceSettings.minBrightness"
+                        @input="(e) => updatePresenceNumeric('minBrightness', (e.target as HTMLInputElement).value)"
+                        class="premium-slider"
+                      />
+                      <span class="slider-value-label">{{ presenceSettings.minBrightness }}%</span>
+                    </div>
+                  </div>
+
+                  <div class="settings-row settings-row--divided">
+                    <div class="settings-row__info">
+                      <label class="settings-row__title">Maximum Brightness (Day)</label>
+                      <p class="helper-text">Upper brightness cap in daylight ({{ presenceSettings.minBrightness }}–100%).</p>
+                    </div>
+                    <div class="settings-control settings-control--slider">
+                      <input
+                        type="range"
+                        :min="presenceSettings.minBrightness"
+                        max="100"
+                        step="1"
+                        :value="presenceSettings.maxBrightness"
+                        @input="(e) => updatePresenceNumeric('maxBrightness', (e.target as HTMLInputElement).value)"
+                        class="premium-slider"
+                      />
+                      <span class="slider-value-label">{{ presenceSettings.maxBrightness }}%</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Drawer 2: Sensor Cone Aiming (SPAD ROI) -->
+              <div class="presence-drawer">
+                <button
+                  type="button"
+                  class="presence-drawer__header"
+                  :aria-expanded="isRoiOpen"
+                  @click="isRoiOpen = !isRoiOpen"
+                >
+                  <span class="presence-drawer__title">
+                    <i class="fa-solid fa-crosshairs"></i>
+                    <span>Sensor Cone Aiming (SPAD ROI)</span>
+                  </span>
+                  <span class="presence-drawer__meta">
+                    <span class="presence-drawer__badge">{{ roiSummary }}</span>
+                    <i
+                      class="fa-solid fa-chevron-down presence-drawer__chevron"
+                      :class="{ 'presence-drawer__chevron--open': isRoiOpen }"
+                    ></i>
+                  </span>
+                </button>
+
+                <div
+                  v-if="isRoiOpen"
+                  class="presence-drawer__content presence-roi-section"
+                  :class="{ 'presence-controls-group--muted': !presenceSettings.enabled }"
+                >
+                  <p class="helper-text">Narrow or aim the VL53L1X sensing cone to ignore doorways or hallways.</p>
+
+                  <div class="presence-chips-group presence-chips-group--roi" role="group" aria-label="Sensor cone presets">
+                    <button
+                      v-for="preset in ROI_CONE_LIST"
+                      :key="preset.key"
+                      type="button"
+                      class="presence-chip"
+                      :class="{ 'presence-chip--active': activeRoiPreset === preset.key }"
+                      @click="selectRoiConePreset(preset.key)"
+                    >
+                      {{ preset.label }}
+                    </button>
+                    <span
+                      v-if="activeRoiPreset === 'custom'"
+                      class="presence-chip presence-chip--custom presence-chip--static"
+                    >
+                      Custom
+                    </span>
+                  </div>
+
+                  <div class="presence-roi-layout">
+                    <div class="presence-roi-sliders">
+                      <div class="presence-roi-slider-row">
+                        <span class="presence-roi-label">Width (SPADs)</span>
+                        <input
+                          type="range"
+                          min="4"
+                          max="16"
+                          step="1"
+                          :value="presenceSettings.roiWidth"
+                          @input="(e) => updatePresenceNumeric('roiWidth', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label presence-roi-val">{{ presenceSettings.roiWidth }}</span>
+                      </div>
+                      <div class="presence-roi-slider-row">
+                        <span class="presence-roi-label">Height (SPADs)</span>
+                        <input
+                          type="range"
+                          min="4"
+                          max="16"
+                          step="1"
+                          :value="presenceSettings.roiHeight"
+                          @input="(e) => updatePresenceNumeric('roiHeight', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label presence-roi-val">{{ presenceSettings.roiHeight }}</span>
+                      </div>
+                      <div class="presence-roi-slider-row">
+                        <span class="presence-roi-label">Aim X (L / R)</span>
+                        <input
+                          type="range"
+                          min="-6"
+                          max="6"
+                          step="1"
+                          :value="presenceSettings.roiOffsetX"
+                          @input="(e) => updatePresenceNumeric('roiOffsetX', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label presence-roi-val">{{ presenceSettings.roiOffsetX > 0 ? `+${presenceSettings.roiOffsetX}` : presenceSettings.roiOffsetX }}</span>
+                      </div>
+                      <div class="presence-roi-slider-row">
+                        <span class="presence-roi-label">Aim Y (D / U)</span>
+                        <input
+                          type="range"
+                          min="-6"
+                          max="6"
+                          step="1"
+                          :value="presenceSettings.roiOffsetY"
+                          @input="(e) => updatePresenceNumeric('roiOffsetY', (e.target as HTMLInputElement).value)"
+                          class="premium-slider"
+                        />
+                        <span class="slider-value-label presence-roi-val">{{ presenceSettings.roiOffsetY > 0 ? `+${presenceSettings.roiOffsetY}` : presenceSettings.roiOffsetY }}</span>
+                      </div>
+                    </div>
+
+                    <div class="presence-roi-preview-wrap" aria-label="16 by 16 SPAD ROI preview">
+                      <div class="presence-roi-grid">
+                        <div
+                          class="presence-roi-box"
+                          :style="{
+                            left: `${roiPreviewRect.leftPct}%`,
+                            top: `${roiPreviewRect.topPct}%`,
+                            width: `${roiPreviewRect.widthPct}%`,
+                            height: `${roiPreviewRect.heightPct}%`,
+                          }"
+                        ></div>
+                        <div
+                          class="presence-roi-center"
+                          :style="{
+                            left: `${roiPreviewRect.centerLeftPct}%`,
+                            top: `${roiPreviewRect.centerTopPct}%`,
+                          }"
+                        ></div>
+                      </div>
+                      <span class="presence-roi-caption">
+                        {{ presenceSettings.roiWidth }}&times;{{ presenceSettings.roiHeight }} &middot; ({{ presenceSettings.roiOffsetX }}, {{ presenceSettings.roiOffsetY }})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Consolidated System Card -->
+      <section v-if="activeSection === 'general'" class="routines-section">
+        <div class="routines-section-header">
+          <h3><i class="fa-solid fa-gear section-heading-icon"></i>System</h3>
+        </div>
+
+        <div class="routine-card system-card">
+          <!-- Hardware Keypad & Knob Navigation Row -->
+          <div
+            class="system-row system-row--nav"
+            role="button"
+            tabindex="0"
+            aria-label="Open Hardware Keypad and Knob Settings"
+            @click="setSection('hardware')"
+            @keydown.enter.space.prevent="setSection('hardware')"
+          >
+            <div class="system-row__lead">
               <div class="nav-icon-badge">
                 <i class="fa-solid fa-keyboard"></i>
               </div>
-              <div>
-                <div class="nav-card-title">Hardware Keypad &amp; Knob Settings</div>
-                <p class="helper-text" style="margin: 2px 0 0 0;">Configure 6-button USB keypad mappings and rotary knob slot order</p>
+              <div class="settings-row__info">
+                <div class="nav-card-title">Hardware Keypad &amp; Knob</div>
+                <p class="helper-text">Configure 6-button USB keypad mappings and rotary knob slot order</p>
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px; color: var(--text-muted);">
+            <div class="system-row__trail">
               <span class="nav-card-action">Configure</span>
-              <svg class="accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px;" aria-hidden="true">
+              <svg class="accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="9 18 15 12 9 6"></polyline>
               </svg>
             </div>
           </div>
+
+          <!-- Developer Status HUD Overlay Toggle Row -->
+          <div class="system-row system-row--divided">
+            <div class="settings-row__info">
+              <label class="settings-row__title">Status HUD Overlay</label>
+              <p class="helper-text">Display high-contrast KNX router &amp; API health diagnostics in top screen corners</p>
+            </div>
+            <label class="alarm-toggle">
+              <input
+                type="checkbox"
+                :checked="globalSettings.devOverlayEnabled"
+                @change="toggleDevOverlay"
+              />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <!-- SmartHub Account & Logout Row -->
+          <div class="system-row system-row--divided system-row--account">
+            <div class="settings-row__info">
+              <label class="settings-row__title">SmartHub Account</label>
+              <p class="helper-text">
+                <template v-if="userEmail">Signed in as <strong>{{ userEmail }}</strong></template>
+                <template v-else>Logged in on this device</template>
+              </p>
+            </div>
+            <button type="button" class="delete-routine-btn" @click="handleLogout">
+              Logout
+            </button>
+          </div>
         </div>
       </section>
 
-      <!-- Hardware Keypad & Knob Mapping (Dedicated View) -->
+      <!-- Hardware Keypad & Knob Mapping (Dedicated Sub-View) -->
       <section v-if="activeSection === 'hardware'" class="routines-section">
         <div class="routines-section-header">
-          <h3><i class="fa-solid fa-keyboard" style="color: var(--color-primary); margin-right: 8px;"></i>Hardware Keypad &amp; Knob Mapping</h3>
+          <h3><i class="fa-solid fa-keyboard section-heading-icon"></i>Hardware Keypad &amp; Knob Mapping</h3>
           <button type="button" class="add-routine-btn-premium" @click="resetKeymapToDefaults">
             Reset Defaults
           </button>
         </div>
 
         <div class="routine-card">
-          <div class="routine-card__body" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 12px;">
-            <p class="helper-text" style="margin: 0 0 4px 0;">
+          <div class="settings-card-body hardware-card-body">
+            <p class="helper-text hardware-intro">
               Click a key badge below, then press one of the 6 buttons or click/turn the rotary knob on your USB keypad to bind it. All 6 buttons execute immediately (`0ms`). Press <b>Esc</b> to cancel learning.
             </p>
 
             <div
               v-for="(meta, idx) in OSD_ACTION_METADATA"
               :key="meta.action"
-              class="routine-card__row"
-              :style="{
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingTop: idx > 0 ? '12px' : '0',
-                borderTop: idx > 0 ? '1px solid var(--border-light)' : 'none',
-              }"
+              class="hardware-row"
+              :class="{ 'hardware-row--divided': idx > 0 }"
             >
-              <div class="routine-card__field" style="flex: 1; padding-right: 12px;">
-                <label class="field-label" style="font-size: 0.92rem; color: var(--text-primary-strong); margin: 0; text-transform: none; letter-spacing: normal; display: flex; align-items: center; gap: 8px;">
-                  <i :class="meta.icon" style="color: var(--color-primary); width: 16px; text-align: center;"></i>
-                  {{ meta.label }}
+              <div class="hardware-row__info">
+                <label class="hardware-row__title">
+                  <i :class="meta.icon" class="hardware-row__icon"></i>
+                  <span>{{ meta.label }}</span>
                 </label>
-                <p class="helper-text" style="margin: 2px 0 0 24px;">{{ meta.description }}</p>
+                <p class="helper-text hardware-row__desc">{{ meta.description }}</p>
               </div>
 
-              <div style="display: flex; align-items: center; gap: 8px;">
+              <div class="hardware-row__actions">
                 <button
                   type="button"
-                  class="segment-btn"
-                  style="padding: 6px 10px; font-size: 0.8rem;"
+                  class="hardware-action-btn"
                   title="Test this OSD action"
                   @click="triggerOsdAction(meta.action)"
                 >
@@ -821,15 +1610,8 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
-                  class="add-routine-btn-premium"
-                  :style="{
-                    minWidth: '140px',
-                    textAlign: 'center',
-                    fontWeight: 700,
-                    letterSpacing: '0.01em',
-                    background: osdState.learningAction === meta.action ? 'var(--color-primary)' : 'var(--border-strong)',
-                    color: osdState.learningAction === meta.action ? '#ffffff' : 'var(--text-primary-strong)',
-                  }"
+                  class="add-routine-btn-premium hardware-key-btn"
+                  :class="{ 'hardware-key-btn--learning': osdState.learningAction === meta.action }"
                   @click="toggleLearnAction(meta.action)"
                 >
                   {{
@@ -843,45 +1625,35 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="routines-section-header" style="margin-top: 16px;">
-          <h3><i class="fa-solid fa-list-ol" style="color: var(--color-primary); margin-right: 8px;"></i>Rotary Knob Click Cycle Order (Slots 1–4)</h3>
+        <div class="routines-section-header hardware-subheader">
+          <h3><i class="fa-solid fa-list-ol section-heading-icon"></i>Rotary Knob Click Cycle Order (Slots 1–4)</h3>
         </div>
 
         <div class="routine-card">
-          <div class="routine-card__body" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 12px;">
-            <p class="helper-text" style="margin: 0 0 4px 0;">
+          <div class="settings-card-body hardware-card-body">
+            <p class="helper-text hardware-intro">
               Configure the order of the 4 rotary knob modes when clicking the knob (`1st click → 2nd click → 3rd click → 4th click → 5th click closes`). This order is also shown on the vertical progress rail on the right side of the HUD.
             </p>
 
             <div
               v-for="(slotKey, idx) in osdState.slotOrder"
               :key="slotKey"
-              class="routine-card__row"
-              :style="{
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                paddingTop: idx > 0 ? '12px' : '0',
-                borderTop: idx > 0 ? '1px solid var(--border-light)' : 'none',
-              }"
+              class="hardware-row"
+              :class="{ 'hardware-row--divided': idx > 0 }"
             >
-              <div class="routine-card__field" style="flex: 1; padding-right: 12px;">
-                <label class="field-label" style="font-size: 0.92rem; color: var(--text-primary-strong); margin: 0; text-transform: none; letter-spacing: normal; display: flex; align-items: center; gap: 8px;">
-                  <span
-                    style="display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 999px; background: var(--bg-primary-light); color: var(--color-primary); font-size: 0.78rem; font-weight: 800;"
-                  >
-                    {{ idx + 1 }}
-                  </span>
-                  <i :class="KNOB_SLOT_METADATA[slotKey].icon" style="color: var(--color-primary); width: 16px; text-align: center;"></i>
-                  {{ KNOB_SLOT_METADATA[slotKey].label }}
+              <div class="hardware-row__info">
+                <label class="hardware-row__title">
+                  <span class="hardware-slot-badge">{{ idx + 1 }}</span>
+                  <i :class="KNOB_SLOT_METADATA[slotKey].icon" class="hardware-row__icon"></i>
+                  <span>{{ KNOB_SLOT_METADATA[slotKey].label }}</span>
                 </label>
-                <p class="helper-text" style="margin: 2px 0 0 54px;">{{ KNOB_SLOT_METADATA[slotKey].description }}</p>
+                <p class="helper-text hardware-row__desc hardware-row__desc--slot">{{ KNOB_SLOT_METADATA[slotKey].description }}</p>
               </div>
 
-              <div style="display: flex; align-items: center; gap: 6px;">
+              <div class="hardware-row__actions">
                 <button
                   type="button"
-                  class="segment-btn"
-                  style="padding: 6px 10px; font-size: 0.8rem;"
+                  class="hardware-action-btn"
                   title="Preview this slot in the center HUD"
                   @click="enterSlotByIndex(idx)"
                 >
@@ -889,90 +1661,25 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   type="button"
-                  class="segment-btn"
-                  style="padding: 6px 10px; font-size: 0.8rem;"
+                  class="hardware-action-btn"
                   :disabled="idx === 0"
                   title="Move slot up"
+                  aria-label="Move slot up"
                   @click="moveKnobSlot(idx, -1)"
                 >
                   <i class="fa-solid fa-arrow-up"></i>
                 </button>
                 <button
                   type="button"
-                  class="segment-btn"
-                  style="padding: 6px 10px; font-size: 0.8rem;"
+                  class="hardware-action-btn"
                   :disabled="idx === osdState.slotOrder.length - 1"
                   title="Move slot down"
+                  aria-label="Move slot down"
                   @click="moveKnobSlot(idx, 1)"
                 >
                   <i class="fa-solid fa-arrow-down"></i>
                 </button>
               </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section v-if="activeSection === 'general'" class="routines-section">
-        <div class="routines-section-header">
-          <h3><i class="fa-solid fa-calendar-day" style="color: var(--color-primary); margin-right: 8px;"></i>Integrations & Account</h3>
-        </div>
-        
-        <div class="routine-card">
-          <div class="routine-card__body">
-            <!-- Commented out for now since the integration isn't fully ready.
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between;">
-              <div class="routine-card__field">
-                <label class="field-label">Google Calendar</label>
-                <div style="font-size: 0.9rem; color: var(--text-secondary);">
-                  <span v-if="loadingStatus">Loading status...</span>
-                  <span v-else-if="googleConnected">Connected as <b>{{ googleEmail }}</b></span>
-                  <span v-else>Not connected</span>
-                </div>
-              </div>
-              <button class="add-routine-btn-premium" @click="connectGoogle">
-                {{ googleConnected ? 'Reconnect' : 'Connect' }}
-              </button>
-            </div>
-            
-            <hr style="border: none; border-top: 1px solid var(--border-light); margin: 0;" />
-            -->
-            
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between;">
-              <div class="routine-card__field">
-                <label class="field-label">SmartHub Account</label>
-                <div style="font-size: 0.9rem; color: var(--text-secondary);">Logged in on this device</div>
-              </div>
-              <button class="delete-routine-btn" @click="handleLogout">
-                Logout
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section v-if="activeSection === 'general'" class="routines-section">
-        <div class="routines-section-header">
-          <h3><i class="fa-solid fa-code" style="color: var(--color-primary); margin-right: 8px;"></i>Developer &amp; Diagnostics</h3>
-        </div>
-        
-        <div class="routine-card">
-          <div class="routine-card__body">
-            <div class="routine-card__row" style="align-items: center; justify-content: space-between;">
-              <div class="routine-card__field">
-                <label class="field-label">Status HUD Overlay</label>
-                <div style="font-size: 0.9rem; color: var(--text-secondary);">
-                  Display high-contrast KNX router &amp; API health diagnostics in top screen corners
-                </div>
-              </div>
-              <label class="alarm-toggle">
-                <input 
-                  type="checkbox" 
-                  :checked="globalSettings.devOverlayEnabled"
-                  @change="toggleDevOverlay"
-                />
-                <span class="slider"></span>
-              </label>
             </div>
           </div>
         </div>
@@ -987,7 +1694,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .toast-slide-enter-active, .toast-slide-leave-active {
-  transition: all 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  transition: all 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
 .toast-slide-enter-from, .toast-slide-leave-to {
   opacity: 0;
@@ -1000,37 +1707,60 @@ onBeforeUnmount(() => {
 
 .ios-toast {
   position: fixed;
-  top: 32px;
+  top: 28px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  width: max-content;
   background: var(--bg-surface);
   padding: 12px 20px;
   border-radius: 999px;
   box-shadow: var(--shadow-overlay);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   z-index: 9999;
   border: 1px solid var(--border-base);
 }
 
+.ios-toast--success .ios-toast-icon {
+  color: var(--weather-dest-color);
+}
+
+.ios-toast--error {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: var(--bg-surface);
+}
+
+.ios-toast--error .ios-toast-icon {
+  color: var(--color-error);
+}
+
 .ios-toast-icon {
-  font-size: 1.2rem;
+  font-size: 1.15rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
 }
 
 .ios-toast-text {
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   font-weight: 600;
   color: var(--text-primary-strong);
   letter-spacing: -0.01em;
+  line-height: 1.35;
 }
 
 .auto-configure-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   background: linear-gradient(135deg, var(--color-primary), #8b5cf6);
-  color: white;
+  color: #ffffff;
   border: none;
   border-radius: 12px;
-  padding: 8px 14px;
+  padding: 9px 14px;
   font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
@@ -1061,6 +1791,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   min-height: 100vh;
   overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
 }
 
 .settings-left {
@@ -1068,51 +1800,22 @@ onBeforeUnmount(() => {
   max-width: 640px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
   background: transparent;
   padding: 0;
   border-radius: 0;
   box-shadow: none;
   margin: 0 auto;
+  min-width: 0;
 }
 
 .settings-right {
-  display: none
+  display: none;
 }
 
-.day-selector, .global-setting {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: 200px;
-}
-
-.premium-select {
-  padding: 10px 36px 10px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border-base);
-  background: var(--bg-surface-hover) url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234b5563' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3e%3cpolyline points='6 9 12 15 18 9'%3e%3c/polyline%3e%3c/svg%3e") no-repeat right 12px center;
-  background-size: 16px;
-  -webkit-appearance: none;
-  appearance: none;
-  font-family: inherit;
-  font-size: 0.95rem;
-  font-weight: 500;
-  color: var(--text-primary-strong);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.premium-select:hover {
-  border-color: var(--border-strong);
-  background-color: var(--bg-surface-hover);
-}
-
-.premium-select:focus {
-  outline: none;
-  border-color: var(--color-primary);
-  background-color: var(--bg-surface);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+.section-heading-icon {
+  color: var(--color-primary);
+  margin-right: 8px;
 }
 
 .premium-slider {
@@ -1168,15 +1871,16 @@ button {
   cursor: pointer;
 }
 
-.button-secondary {
-  background: var(--text-muted);
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .settings-page-header {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 
 .settings-page-header h2 {
@@ -1205,30 +1909,23 @@ button {
   color: var(--text-primary-strong);
 }
 
-/* Constrain home location input width so it doesn't span the entire screen */
-.home-input { max-width: 560px; width: 100%; display: block }
-
-button:disabled {
-  opacity: 0.6
-}
-
 .routines-section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
-  max-width: 600px;
 }
 
 .routines-section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: -8px;
+  gap: 12px;
 }
 
 .routines-section-header h3 {
   margin: 0;
+  font-size: 1.05rem;
   font-weight: 600;
   color: var(--text-primary-strong);
 }
@@ -1238,9 +1935,10 @@ button:disabled {
   color: var(--text-primary-strong);
   padding: 8px 16px;
   border-radius: 20px;
-  font-weight: 500;
-  font-size: 0.9rem;
+  font-weight: 600;
+  font-size: 0.88rem;
   transition: all 0.2s ease;
+  white-space: nowrap;
 }
 
 .add-routine-btn-premium:hover {
@@ -1253,7 +1951,17 @@ button:disabled {
   border-radius: 16px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
   border: 1px solid var(--border-light);
-  transition: all 0.2s ease;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.routine-card:hover {
+  box-shadow: 0 8px 24px var(--shadow-widget);
+  border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .routine-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
 .routines-accordion {
@@ -1272,69 +1980,65 @@ button:disabled {
   border: 1px dashed var(--border-base);
 }
 
-.routine-card--nav {
-  cursor: pointer;
-  user-select: none;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+.routines-empty-state p {
+  margin: 0;
 }
 
-.routine-card--nav:hover {
-  border-color: var(--color-primary);
-  background: var(--bg-surface-hover);
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px var(--shadow-widget);
-}
-
-.routine-card--nav:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-.routine-card__body--nav {
-  padding: 16px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.nav-icon-badge {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--bg-primary-light);
-  color: var(--color-primary);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 1.25rem;
-  flex-shrink: 0;
-  transition: transform 0.2s ease;
-}
-
-.routine-card--nav:hover .nav-icon-badge {
-  transform: scale(1.05);
-}
-
-.nav-card-title {
-  font-weight: 600;
-  font-size: 1rem;
-  color: var(--text-primary-strong);
-}
-
-.nav-card-action {
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: var(--color-primary);
+/* Smooth CSS Grid Accordion Transition */
+@keyframes accordion-overflow-visible {
+  0%, 99% {
+    overflow: hidden;
+  }
+  100% {
+    overflow: visible;
+  }
 }
 
 .routine-card--accordion {
   overflow: hidden;
 }
 
+.routine-card--accordion.routine-card--expanded {
+  animation: accordion-overflow-visible 0.24s forwards;
+}
+
+.routine-accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition: grid-template-rows 0.22s ease, opacity 0.18s ease;
+}
+
+.routine-accordion-panel--open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.routine-accordion-panel__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.routine-accordion-panel--open > .routine-accordion-panel__inner {
+  animation: accordion-overflow-visible 0.24s forwards;
+}
+
+.routine-card__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 20px;
+  background: var(--bg-surface-hover);
+  border-bottom: 1px solid var(--border-light);
+  border-top-left-radius: 15px;
+  border-top-right-radius: 15px;
+}
+
 .routine-card__header--accordion {
   cursor: pointer;
   user-select: none;
-  align-items: center;
   background: transparent;
   transition: background-color 0.2s ease;
   border-bottom: none;
@@ -1368,6 +2072,7 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .accordion-chevron {
@@ -1379,7 +2084,7 @@ button:disabled {
   display: block;
 }
 
-.routine-card--expanded .accordion-chevron,
+.routine-card--expanded .routine-card__header--accordion .accordion-chevron,
 .accordion-chevron--expanded {
   transform: rotate(90deg);
 }
@@ -1388,6 +2093,9 @@ button:disabled {
   font-size: 1.05rem;
   font-weight: 600;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .accordion-header__meta {
@@ -1438,13 +2146,14 @@ button:disabled {
 .routine-name-input {
   width: 100%;
   max-width: 360px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   font-size: 0.95rem;
   border-radius: 8px;
   border: 1px solid var(--border-base);
   background: var(--bg-surface);
   color: var(--text-primary);
   transition: border-color 0.15s ease;
+  box-sizing: border-box;
 }
 
 .routine-name-input:focus {
@@ -1452,172 +2161,208 @@ button:disabled {
   border-color: var(--color-primary);
 }
 
-.routine-card:hover {
-  box-shadow: 0 8px 24px var(--shadow-widget);
-  border-color: var(--border-strong);
-}
-
-[data-theme="dark"] .routine-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
-}
-
-.routine-card__header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  padding: 16px 20px;
-  background: var(--bg-surface-hover);
-  border-bottom: 1px solid var(--border-light);
-  border-top-left-radius: 15px;
-  border-top-right-radius: 15px;
-}
-
-.routine-card__transport-wrapper {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
-}
-
-.commute-comparison-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.8rem;
-  font-weight: 500;
-  padding: 3px 10px;
-  border-radius: 9999px;
-  transition: all 0.2s ease;
-  line-height: 1.3;
-}
-
-.commute-comparison-indicator--loading {
-  background: var(--bg-surface);
-  color: var(--text-muted);
-  border: 1px solid var(--border-base);
-}
-
-.commute-comparison-indicator--car_faster {
-  background: rgba(59, 130, 246, 0.1);
-  color: #2563eb;
-  border: 1px solid rgba(59, 130, 246, 0.25);
-}
-
-.commute-comparison-indicator--transit_faster {
-  background: rgba(23, 175, 122, 0.12);
-  color: #059669;
-  border: 1px solid rgba(23, 175, 122, 0.25);
-}
-
-.commute-comparison-indicator--similar {
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-base);
-}
-
-.commute-comparison-indicator--partial,
-.commute-comparison-indicator--error {
-  background: var(--bg-surface);
-  color: var(--text-muted);
-  border: 1px dashed var(--border-base);
-}
-
-[data-theme="dark"] .commute-comparison-indicator--loading {
-  background: var(--bg-surface);
-  color: var(--text-muted);
-  border-color: var(--border-base);
-}
-
-[data-theme="dark"] .commute-comparison-indicator--car_faster {
-  background: rgba(59, 130, 246, 0.2);
-  color: #60a5fa;
-  border-color: rgba(59, 130, 246, 0.4);
-}
-
-[data-theme="dark"] .commute-comparison-indicator--transit_faster {
-  background: rgba(23, 175, 122, 0.2);
-  color: #34d399;
-  border-color: rgba(23, 175, 122, 0.4);
-}
-
-[data-theme="dark"] .commute-comparison-indicator--similar {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  border-color: var(--border-base);
-}
-
-[data-theme="dark"] .commute-comparison-indicator--partial,
-[data-theme="dark"] .commute-comparison-indicator--error {
-  background: var(--bg-surface);
-  color: var(--text-muted);
-  border-color: var(--border-base);
-}
-
-.comparison-spinner {
-  display: inline-flex;
-  font-size: 0.75rem;
-  color: var(--color-primary);
-}
-
-.comparison-icon {
-  display: inline-flex;
-  font-size: 0.8rem;
-}
-
-.comparison-text {
-  letter-spacing: -0.01em;
-}
-
+/* High-Contrast Segmented Controls (Global across Settings) */
 .transport-segment {
   display: flex;
-  background: var(--border-base);
-  border-radius: 8px;
+  align-items: stretch;
+  width: 100%;
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-base);
+  border-radius: 10px;
   padding: 4px;
   gap: 4px;
+  box-sizing: border-box;
+}
+
+[data-theme="dark"] .transport-segment {
+  background: rgba(15, 23, 42, 0.65);
+  border-color: var(--border-base);
 }
 
 .segment-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   background: transparent;
-  color: var(--text-muted);
-  border: none;
-  padding: 6px 12px;
-  border-radius: 6px;
-  font-size: 0.9rem;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 0.88rem;
   font-weight: 500;
-  transition: all 0.2s;
+  line-height: 1.2;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
   cursor: pointer;
+}
+
+.segment-btn:hover:not(.active) {
+  color: var(--text-primary-strong);
+  background: rgba(148, 163, 184, 0.14);
 }
 
 .segment-btn.active {
-  background: var(--bg-surface);
-  color: var(--text-primary-strong);
-  box-shadow: 0 1px 3px rgba(0,0,0,0.1);
-}
-
-.delete-routine-btn {
-  background: var(--border-light);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-base);
-  border-radius: 8px;
-  font-weight: 500;
-  font-size: 0.9rem;
-  padding: 6px 12px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.delete-routine-btn:hover {
-  background: var(--color-error);
+  background: var(--color-primary);
   color: #ffffff;
-  border-color: var(--color-error);
+  border-color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: 0 2px 6px rgba(59, 130, 246, 0.28);
 }
 
+[data-theme="dark"] .segment-btn.active {
+  background: var(--color-primary);
+  color: #0f172a;
+  border-color: var(--color-primary);
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(96, 165, 250, 0.34);
+}
+
+/* Integrated Transport Mode Comparison Buttons */
+.segment-btn--mode {
+  justify-content: space-between;
+  padding: 9px 12px;
+  gap: 8px;
+}
+
+.segment-btn__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.segment-btn__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  line-height: 1.25;
+}
+
+.segment-btn__icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.segment-btn__duration--muted {
+  opacity: 0.65;
+}
+
+.segment-btn__spinner {
+  font-size: 0.74rem;
+  color: var(--color-primary);
+}
+
+.segment-btn__bolt {
+  font-size: 0.7rem;
+}
+
+/* Inactive Faster-Mode Highlight */
+.segment-btn--bus.segment-btn--faster:not(.active) {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+  color: #047857;
+}
+
+.segment-btn--car.segment-btn--faster:not(.active) {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.08);
+  color: #1d4ed8;
+}
+
+[data-theme="dark"] .segment-btn--bus.segment-btn--faster:not(.active) {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+}
+
+[data-theme="dark"] .segment-btn--car.segment-btn--faster:not(.active) {
+  border-color: rgba(96, 165, 250, 0.45);
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+
+.segment-btn--bus:not(.active) .segment-btn__meta--faster {
+  background: rgba(16, 185, 129, 0.18);
+  color: #047857;
+}
+
+.segment-btn--car:not(.active) .segment-btn__meta--faster {
+  background: rgba(59, 130, 246, 0.18);
+  color: #1d4ed8;
+}
+
+[data-theme="dark"] .segment-btn--bus:not(.active) .segment-btn__meta--faster {
+  background: rgba(16, 185, 129, 0.25);
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .segment-btn--car:not(.active) .segment-btn__meta--faster {
+  background: rgba(59, 130, 246, 0.25);
+  color: #93c5fd;
+}
+
+/* Active Mode Colors */
+.segment-btn--bus.active {
+  background: #059669;
+  border-color: #059669;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(5, 150, 105, 0.3);
+}
+
+[data-theme="dark"] .segment-btn--bus.active {
+  background: #10b981;
+  border-color: #10b981;
+  color: #052e16;
+  box-shadow: 0 2px 10px rgba(16, 185, 129, 0.32);
+}
+
+.segment-btn--car.active {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
+}
+
+[data-theme="dark"] .segment-btn--car.active {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #ffffff;
+  box-shadow: 0 2px 10px rgba(59, 130, 246, 0.34);
+}
+
+.segment-btn--mode.active .segment-btn__meta {
+  background: rgba(255, 255, 255, 0.22);
+  color: inherit;
+}
+
+.segment-btn--mode.active .segment-btn__spinner {
+  color: inherit;
+}
+
+[data-theme="dark"] .segment-btn--bus.active .segment-btn__meta {
+  background: rgba(5, 46, 22, 0.18);
+  color: #052e16;
+}
+
+/* Routine Body & Sections */
 .routine-card__body {
   padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
 }
 
 .routine-card__section {
@@ -1626,29 +2371,51 @@ button:disabled {
   gap: 8px;
 }
 
-.routine-card__row {
-  display: flex;
-  gap: 16px;
-}
-
 .routine-card__field {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+
+.routine-arrival-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  width: 100%;
+}
+
+.routine-time-range {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.routine-time-range__sep {
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .field-label {
-  font-size: 0.85rem;
+  font-size: 0.82rem;
   font-weight: 600;
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
 
+.field-label--subtle {
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 0.85rem;
+}
+
 .helper-text {
   margin: 0;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   color: var(--text-muted);
   line-height: 1.4;
 }
@@ -1660,9 +2427,10 @@ button:disabled {
 
 .day-pill {
   flex: 1;
+  min-height: 36px;
   background: var(--border-light);
   color: var(--text-light);
-  border: none;
+  border: 1px solid transparent;
   padding: 8px 0;
   border-radius: 8px;
   font-size: 0.85rem;
@@ -1677,22 +2445,136 @@ button:disabled {
 }
 
 .day-pill--active {
-  background: var(--border-strong);
-  color: var(--text-primary-strong);
-  box-shadow: 0 2px 4px var(--shadow-widget);
+  background: var(--color-primary);
+  color: #ffffff;
+  box-shadow: 0 2px 4px rgba(59, 130, 246, 0.25);
 }
 
+[data-theme="dark"] .day-pill--active {
+  color: #0f172a;
+}
+
+/* Collapsible Visibility Window & Alarms Disclosure */
+.routine-advanced {
+  border: 1px solid var(--border-base);
+  border-radius: 12px;
+  background: var(--bg-surface-hover);
+}
+
+.routine-advanced__toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: transparent;
+  color: var(--text-primary-strong);
+  border: none;
+  border-radius: 12px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.18s ease;
+}
+
+.routine-advanced__toggle:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.routine-advanced__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-primary-strong);
+}
+
+.routine-advanced__label i {
+  color: var(--color-primary);
+  font-size: 0.85rem;
+}
+
+.routine-advanced__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.routine-advanced__summary {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.routine-advanced__content {
+  padding: 4px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-top: 1px solid var(--border-light);
+}
+
+/* Routine Footer Delete Row */
+.routine-card__footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+}
+
+.delete-routine-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--border-light);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.86rem;
+  padding: 7px 14px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.delete-routine-btn:hover {
+  background: var(--color-error);
+  color: #ffffff;
+  border-color: var(--color-error);
+}
+
+.delete-routine-btn--footer {
+  color: var(--color-error);
+  background: transparent;
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.delete-routine-btn--footer:hover {
+  background: var(--color-error);
+  color: #ffffff;
+  border-color: var(--color-error);
+}
+
+/* Alarms */
 .alarms-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
 }
 
 .add-alarm-btn {
   background: var(--border-light);
   color: var(--text-primary-alt-2);
-  padding: 4px 12px;
+  padding: 5px 12px;
   font-size: 0.8rem;
+  font-weight: 600;
   border-radius: 12px;
 }
 
@@ -1710,14 +2592,14 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--bg-surface-hover);
+  background: var(--bg-surface);
   border: 1px solid var(--border-base);
   padding: 6px 12px;
   border-radius: 12px;
 }
 
 .alarms-empty {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   color: var(--text-light);
   font-style: italic;
 }
@@ -1725,8 +2607,9 @@ button:disabled {
 .alarm-toggle {
   position: relative;
   display: inline-block;
-  width: 32px;
-  height: 18px;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
 }
 
 .alarm-toggle input {
@@ -1738,21 +2621,24 @@ button:disabled {
 .alarm-toggle .slider {
   position: absolute;
   cursor: pointer;
-  top: 0; left: 0; right: 0; bottom: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   background-color: var(--border-strong);
-  transition: .3s;
+  transition: 0.3s;
   border-radius: 20px;
 }
 
 .alarm-toggle .slider:before {
   position: absolute;
   content: "";
-  height: 14px;
-  width: 14px;
+  height: 16px;
+  width: 16px;
   left: 2px;
   bottom: 2px;
-  background-color: white;
-  transition: .3s;
+  background-color: #ffffff;
+  transition: 0.3s;
   border-radius: 50%;
 }
 
@@ -1761,7 +2647,7 @@ button:disabled {
 }
 
 .alarm-toggle input:checked + .slider:before {
-  transform: translateX(14px);
+  transform: translateX(16px);
 }
 
 .remove-alarm-btn {
@@ -1775,18 +2661,730 @@ button:disabled {
   color: var(--color-error-dark);
 }
 
+/* Dashboard & Display Card */
+.settings-card-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.settings-row--divided {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-light);
+}
+
+.settings-row__info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-row__title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary-strong);
+  margin: 0;
+}
+
+.settings-control {
+  width: 220px;
+  flex-shrink: 0;
+}
+
+.settings-control--wide {
+  width: 250px;
+}
+
+.settings-control--slider {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.slider-value-label {
+  font-size: 0.85rem;
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.settings-theme-schedule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--border-base);
+}
+
+/* Display Wake & Brightness Card */
+.presence-settings-card {
+  margin-top: 14px;
+}
+
+.presence-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.presence-card-header__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-primary-strong);
+}
+
+.presence-card-header__title i {
+  color: var(--color-primary);
+}
+
+.presence-reset-btn {
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border-radius: 8px;
+  border: 1px solid var(--border-base);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.presence-reset-btn:hover {
+  color: var(--text-primary-strong);
+  background: var(--border-base);
+}
+
+.presence-controls-group--muted {
+  opacity: 0.55;
+}
+
+.presence-row--chips {
+  align-items: center;
+}
+
+.presence-chips-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.presence-chips-group--roi {
+  justify-content: flex-start;
+}
+
+.presence-chip {
+  padding: 6px 12px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.25;
+  border-radius: 9px;
+  border: 1px solid var(--border-base);
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.presence-chip:hover:not(.presence-chip--active):not(.presence-chip--static) {
+  color: var(--text-primary-strong);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.presence-chip--active {
+  background: var(--color-primary);
+  color: #ffffff;
+  border-color: var(--color-primary);
+  box-shadow: 0 2px 6px rgba(59, 130, 246, 0.25);
+}
+
+[data-theme="dark"] .presence-chip--active {
+  background: var(--color-primary);
+  color: #0f172a;
+  border-color: var(--color-primary);
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(96, 165, 250, 0.3);
+}
+
+.presence-chip--custom {
+  background: var(--bg-primary-light);
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.presence-chip--static {
+  cursor: default;
+}
+
+.presence-brightness-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.presence-drawers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-light);
+}
+
+.presence-drawer {
+  border: 1px solid var(--border-base);
+  border-radius: 12px;
+  background: var(--bg-surface-hover);
+  overflow: hidden;
+}
+
+.presence-drawer__header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: transparent;
+  color: var(--text-primary-strong);
+  border: none;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+
+.presence-drawer__header:hover {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.presence-drawer__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-primary-strong);
+}
+
+.presence-drawer__title i {
+  color: var(--color-primary);
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.presence-drawer__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.presence-drawer__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-base);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.presence-drawer__chevron {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  transition: transform 0.2s ease;
+  flex-shrink: 0;
+}
+
+.presence-drawer__chevron--open {
+  transform: rotate(180deg);
+}
+
+.presence-drawer__content {
+  padding: 14px;
+  border-top: 1px solid var(--border-light);
+  background: var(--bg-surface);
+}
+
+.presence-roi-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.presence-roi-layout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.presence-roi-sliders {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.presence-roi-slider-row {
+  display: grid;
+  grid-template-columns: 108px 1fr 42px;
+  align-items: center;
+  gap: 10px;
+}
+
+.presence-roi-label {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.presence-roi-val {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.presence-roi-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.presence-roi-grid {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 8px;
+  border: 1px solid var(--border-base);
+  background-color: var(--bg-surface-muted);
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.22) 1px, transparent 1px);
+  background-size: 7px 7px;
+  overflow: hidden;
+}
+
+.presence-roi-box {
+  position: absolute;
+  box-sizing: border-box;
+  background: rgba(59, 130, 246, 0.24);
+  border: 2px solid var(--color-primary);
+  border-radius: 2px;
+}
+
+.presence-roi-center {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  transform: translate(-50%, -50%);
+}
+
+.presence-roi-caption {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .presence-chips-group {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .presence-drawer__header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 11px 12px;
+  }
+
+  .presence-drawer__meta {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .presence-drawer__badge {
+    white-space: normal;
+  }
+
+  .presence-drawer__content {
+    padding: 12px;
+  }
+}
+
+/* Consolidated System Card */
+.system-card {
+  overflow: hidden;
+}
+
+.system-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.system-row--divided {
+  border-top: 1px solid var(--border-light);
+}
+
+.system-row--nav {
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.2s ease;
+}
+
+.system-row--nav:hover {
+  background: var(--bg-surface-hover);
+}
+
+.system-row--nav:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.system-row__lead {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  flex: 1;
+}
+
+.system-row__trail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.nav-icon-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--bg-primary-light);
+  color: var(--color-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.15rem;
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+
+.system-row--nav:hover .nav-icon-badge {
+  transform: scale(1.05);
+}
+
+.nav-card-title {
+  font-weight: 600;
+  font-size: 0.96rem;
+  color: var(--text-primary-strong);
+}
+
+.nav-card-action {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+/* Hardware Sub-View */
+.hardware-card-body {
+  gap: 12px;
+}
+
+.hardware-intro {
+  margin-bottom: 4px;
+}
+
+.hardware-subheader {
+  margin-top: 12px;
+}
+
+.hardware-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.hardware-row--divided {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light);
+}
+
+.hardware-row__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.hardware-row__title {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary-strong);
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hardware-row__icon {
+  color: var(--color-primary);
+  width: 16px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.hardware-row__desc {
+  margin: 2px 0 0 24px;
+}
+
+.hardware-row__desc--slot {
+  margin-left: 54px;
+}
+
+.hardware-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.hardware-action-btn {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-base);
+  border-radius: 8px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.hardware-action-btn:hover:not(:disabled) {
+  background: var(--border-base);
+  color: var(--text-primary-strong);
+}
+
+.hardware-key-btn {
+  min-width: 140px;
+  text-align: center;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.hardware-key-btn--learning {
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.hardware-slot-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--bg-primary-light);
+  color: var(--color-primary);
+  font-size: 0.78rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
 .settings-status {
-  color: #2563eb;
+  color: var(--color-primary);
+  font-size: 0.9rem;
+  margin: 0;
 }
 
-.route-card {
-  padding: 8px;
-  border: 1px solid #eee;
-  border-radius: 6px;
-  margin-bottom: 8px
-}
+/* Mobile Responsive Layout (<= 640px) */
+@media (max-width: 640px) {
+  .settings-page {
+    padding: 16px 12px 36px;
+  }
 
-.error {
-  color: var(--color-error-dark)
+  .settings-left {
+    gap: 20px;
+  }
+
+  .settings-page-header h2 {
+    font-size: 1.55rem;
+  }
+
+  .ios-toast {
+    top: 16px;
+    max-width: calc(100vw - 24px);
+    padding: 10px 16px;
+    border-radius: 16px;
+  }
+
+  .ios-toast-text {
+    font-size: 0.86rem;
+  }
+
+  .settings-card-body {
+    padding: 16px 14px;
+  }
+
+  .settings-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .settings-control,
+  .settings-control--wide,
+  .settings-control--slider {
+    width: 100%;
+  }
+
+  .settings-theme-schedule {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .routine-card__header--accordion {
+    padding: 14px;
+  }
+
+  .accordion-header__meta {
+    padding-left: 0;
+    gap: 6px;
+  }
+
+  .routine-card__body {
+    padding: 16px 14px;
+    gap: 16px;
+  }
+
+  .routine-name-input {
+    max-width: 100%;
+  }
+
+  .transport-segment--mode {
+    flex-direction: column;
+  }
+
+  .segment-btn {
+    padding: 9px 10px;
+    font-size: 0.85rem;
+  }
+
+  .days-pill-container {
+    gap: 5px;
+  }
+
+  .day-pill {
+    min-height: 40px;
+    font-size: 0.82rem;
+    padding: 8px 0;
+  }
+
+  .routine-arrival-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .auto-configure-btn {
+    flex: 1;
+    min-height: 40px;
+  }
+
+  .routine-time-range {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .routine-advanced__toggle {
+    padding: 11px 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .routine-advanced__content {
+    padding: 4px 12px 12px;
+  }
+
+  .routine-card__footer {
+    justify-content: stretch;
+  }
+
+  .delete-routine-btn--footer {
+    width: 100%;
+    min-height: 40px;
+  }
+
+  .system-row {
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .system-row--account {
+    flex-wrap: wrap;
+  }
+
+  .nav-card-action {
+    display: none;
+  }
+
+  .hardware-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .hardware-row__desc,
+  .hardware-row__desc--slot {
+    margin-left: 0;
+  }
+
+  .hardware-row__actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+
+  .hardware-key-btn {
+    min-width: 124px;
+  }
 }
 </style>

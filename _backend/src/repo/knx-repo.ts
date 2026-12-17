@@ -209,8 +209,8 @@ for (const device of KZ_WEST_DEVICES) {
     });
     registerGa(device.moveGA, { deviceId: device.id, role: 'move', dpt: '1.008' });
     registerGa(device.stepStopGA, { deviceId: device.id, role: 'stepStop', dpt: '1.007' });
-    registerGa(device.posHeightGA, { deviceId: device.id, role: 'posHeight', dpt: '7.001' });
-    registerGa(device.posSlatGA, { deviceId: device.id, role: 'posSlat', dpt: '7.001' });
+    registerGa(device.posHeightGA, { deviceId: device.id, role: 'posHeight', dpt: '9.001' });
+    registerGa(device.posSlatGA, { deviceId: device.id, role: 'posSlat', dpt: '9.001' });
   }
 }
 
@@ -398,8 +398,8 @@ export function getStartupReadGroupAddresses(): Array<{ ga: string; dpt: string 
       }
     } else {
       const candidates: Array<{ ga?: string; dpt: string }> = [
-        { ga: device.posHeightGA, dpt: '7.001' },
-        { ga: device.posSlatGA, dpt: '7.001' },
+        { ga: device.posHeightGA, dpt: '9.001' },
+        { ga: device.posSlatGA, dpt: '9.001' },
       ];
       for (const c of candidates) {
         if (c.ga && !seen.has(c.ga)) {

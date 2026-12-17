@@ -7,11 +7,11 @@ Provides a non-touch, hardware-driven On-Screen Display (OSD) HUD in the fronten
 ## Requirements
 
 ### Requirement: Physical USB Keypad and Rotary Knob Input Handling
-The frontend SHALL listen for global USB HID keyboard/rotary-encoder `keydown` events (when not typing in a text input) and map them to 6 instant-action physical buttons, a rotary knob click (`knob_press`), and rotary knob clockwise/counter-clockwise increments (`knob_cw`, `knob_ccw`) without double-press latency.
+The frontend SHALL listen for global USB HID keyboard/rotary-encoder `keydown` events (ignoring `event.repeat` key-hold repeats and events while typing in a text input) and map them to 6 instant-action physical buttons, a rotary knob click (`knob_press`), and rotary knob clockwise/counter-clockwise increments (`knob_cw`, `knob_ccw`) without double-press latency.
 
 #### Scenario: Direct light and blind action buttons (single press)
 - **WHEN** the user single-presses Button 1 (Main Light), Button 2 (Blinds Up), Button 3 (Blinds Down), Button 4 (Desk Lamp), or Button 5 (Room LEDs)
-- **THEN** the frontend immediately (`0ms` delay) dispatches the corresponding `POST /api/devices/:id` command (`ceiling-light` toggle, `blinds-all` up, `blinds-all` down, `desk-light` toggle, `room-leds` toggle) and displays the center-screen OSD notification for 4 seconds
+- **THEN** the frontend immediately (`0ms` delay) dispatches the corresponding `POST /api/devices/:id` command (`ceiling-light` toggle, `blinds-all` up, `blinds-all` down, `desk-light` toggle, `room-leds` toggle) — cancelling any pending debounced blind-slat step before dispatching `up`/`down` — and displays the center-screen OSD notification for 4 seconds
 
 #### Scenario: Group Light Configuration Mode with Button 2 and Rotary Knob
 - **WHEN** the user presses Button 6 (Smart Light Scene Memory) while at least one room light (`ceiling-light`, `desk-light`, or `room-leds`) is currently ON
@@ -35,9 +35,9 @@ The frontend SHALL listen for global USB HID keyboard/rotary-encoder `keydown` e
 
 #### Scenario: Blind Slat Angle Configuration via Blind Move + Knob or Double Press
 - **WHEN** the user turns the rotary knob (`knob_cw` or `knob_ccw`) while in one of the configuration slots (`blind_angle`, `desk_brightness`, `led_rgb`, `led_brightness`)
-- **THEN** the OSD increments or decrements that slot's parameter (`blinds-all` slat angle `0–100%` / `0–90°`, `desk-light` brightness `0–100%`, `room-leds` RGB hue `0–360°`, or `room-leds` brightness `0–100%`), updates the local visual HUD immediately (`0ms` latency), buffers network dispatch behind a 700ms trailing-edge debounce timer, and resets the 4-second auto-hide timer
-- **WHEN** the 700ms rotary debounce timer elapses without further knob rotation
-- **THEN** the frontend dispatches a single consolidated `POST /api/devices/:id` command with the final settled parameter value
+- **THEN** the OSD increments or decrements that slot's parameter (`blinds-all` slat angle `0–100%` / `0–90°` while accumulating exact signed detent count, `desk-light` brightness `0–100%`, `room-leds` RGB hue `0–360°`, or `room-leds` brightness `0–100%`), updates the local visual HUD immediately (`0ms` latency), buffers network dispatch behind a debounce timer (shortened to ~250ms for responsive blind slat stepping and 700ms for light sliders), and resets the 4-second auto-hide timer
+- **WHEN** the rotary debounce timer elapses without further knob rotation
+- **THEN** for `blind_angle`, if the net signed detent count is non-zero, the frontend dispatches `POST /api/devices/blinds-all` with explicit `{ "blindAction": "stepDown" | "stepUp", "steps": <abs(detents)> }` (and sends nothing if net detents is `0`); for lights, it dispatches a single consolidated `POST /api/devices/:id` command with the final settled parameter value
 - **WHEN** the user presses the rotary knob (`knob_press`), cycles slots, or the OSD is hidden while a debounced rotary command is pending
 - **THEN** the frontend immediately flushes and dispatches the pending command (`0ms` delay) before transitioning state
 - **WHEN** the user turns the rotary knob while a device `TOAST` notification is visible for `blinds-all`, `desk-light` (when ON), or `room-leds` (when ON)
@@ -46,6 +46,14 @@ The frontend SHALL listen for global USB HID keyboard/rotary-encoder `keydown` e
 - **THEN** the OSD maintains the current toast notification without opening configuration mode
 - **WHEN** the user turns the rotary knob while the OSD is hidden/idle
 - **THEN** the OSD opens Slot 1 of the configured 4-slot order in global cycle mode with the vertical side progress rail visible, and applies the knob adjustment
+
+#### Scenario: Cancel pending blind slat step before full blind move
+- **WHEN** a blind slat rotary step is buffered and the user presses Button 2 (`blinds_up`) or Button 3 (`blinds_down`)
+- **THEN** the OSD cancels and clears the pending blind slat step command before sending `POST /api/devices/blinds-all` with `{ "blindAction": "up" | "down" }` so no delayed `stepStop` telegram aborts blind movement
+
+#### Scenario: Ignore keyboard auto-repeat on physical buttons
+- **WHEN** the user holds down a USB keypad button and the OS generates `keydown` events with `event.repeat === true`
+- **THEN** the OSD ignores the repeated `keydown` events so duplicate KNX commands are not fired
 
 ### Requirement: Theme-Aware On-Screen Display (OSD) Visual Feedback and Auto-Hide
 The frontend SHALL display a large, center-screen floating OSD HUD styled with SmartHub's Light and Dark mode CSS variables (`theme.css`) whenever a physical button is pressed or the rotary knob is pressed/turned, featuring a subtle vertical side progress rail that indicates multi-step knob slots without verbose text tutorials, and SHALL automatically hide the overlay after 4 seconds of inactivity.

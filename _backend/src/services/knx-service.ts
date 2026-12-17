@@ -95,10 +95,31 @@ export function resolveKnxLocalIp(
   return candidates[0].address;
 }
 
+export function decodeBlindPositionPercent(buf: Buffer): { raw: number; percent: number } {
+  if (buf.length >= 2) {
+    const raw = buf.readUInt16BE(0);
+    const sign = (raw & 0x8000) !== 0;
+    const exp = (raw >> 11) & 0x0f;
+    const mant = sign ? -(~raw & 0x07ff) - 1 : raw & 0x07ff;
+    const val = 0.01 * mant * Math.pow(2, exp);
+    const percent = Math.max(0, Math.min(100, Math.round(val)));
+    return { raw, percent };
+  }
+  if (buf.length === 1) {
+    const raw = buf.readUInt8(0);
+    const percent = Math.max(0, Math.min(100, Math.round((raw / 255) * 100)));
+    return { raw, percent };
+  }
+  return { raw: 0, percent: 0 };
+}
+
 export interface KnxServiceDeps {
   createClient?: (options: Record<string, unknown>) => any;
   resolveLocalIp?: (knxInterface?: string) => string | undefined;
   networkCheckIntervalMs?: number;
+  startupReadIntervalMs?: number;
+  stepDelayMs?: number;
+  physAddr?: string;
 }
 
 export class KnxService extends EventEmitter {
@@ -114,9 +135,12 @@ export class KnxService extends EventEmitter {
   private minCommandIntervalMs = 50;
   private startupReadTimer: NodeJS.Timeout | null = null;
   private lastTelegramTimestamp: string | null = null;
+  private physAddr: string;
   private readonly createClientFn: (options: Record<string, unknown>) => any;
   private readonly resolveLocalIpFn: (knxInterface?: string) => string | undefined;
   private readonly networkCheckIntervalMs: number;
+  private readonly startupReadIntervalMs: number;
+  private readonly stepDelayMs: number;
 
   constructor(deps: KnxServiceDeps = {}) {
     super();
@@ -124,6 +148,9 @@ export class KnxService extends EventEmitter {
       deps.createClient ?? ((options) => new KNXClient(options as any));
     this.resolveLocalIpFn = deps.resolveLocalIp ?? resolveKnxLocalIp;
     this.networkCheckIntervalMs = deps.networkCheckIntervalMs ?? 5000;
+    this.startupReadIntervalMs = deps.startupReadIntervalMs ?? 280;
+    this.stepDelayMs = deps.stepDelayMs ?? 180;
+    this.physAddr = deps.physAddr ?? (process.env.KNX_PHYS_ADDR || '1.2.6');
   }
 
   public start(): void {
@@ -151,7 +178,8 @@ export class KnxService extends EventEmitter {
   private initClient(targetLocalIp?: string): void {
     const ipAddr = process.env.KNX_MULTICAST_IP || '224.0.23.12';
     const ipPort = Number(process.env.KNX_PORT || 3671);
-    const physAddr = process.env.KNX_PHYS_ADDR || '1.2.6';
+    const physAddr = process.env.KNX_PHYS_ADDR || this.physAddr || '1.2.6';
+    this.physAddr = physAddr;
     const knxInterface = process.env.KNX_INTERFACE?.trim() || undefined;
     const localIp = targetLocalIp ?? this.resolveLocalIpFn(knxInterface);
 
@@ -418,22 +446,35 @@ export class KnxService extends EventEmitter {
     return getKnxDeviceWithState(id)!;
   }
 
-  public async controlBlind(id: string, action: BlindAction): Promise<KnxDeviceWithState> {
+  public async controlBlind(
+    id: string,
+    action: BlindAction,
+    steps = 1
+  ): Promise<KnxDeviceWithState> {
     const device = getKnxDevice(id);
     if (!device || device.type !== 'blind') {
       throw new Error(`Unknown blind device: ${id}`);
     }
 
     const isMove = action === 'up' || action === 'down';
+    const isStep = action === 'stepUp' || action === 'stepDown';
     const targetGA = isMove ? device.moveGA : device.stepStopGA;
     const dpt = isMove ? '1.008' : '1.007';
     // KNX DPT 1.008: 0 = Up, 1 = Down
     // KNX DPT 1.007: 0 = Step Up / Stop, 1 = Step Down
     const bitValue = action === 'down' || action === 'stepDown' ? 1 : 0;
+    const pulseCount = isStep
+      ? Math.max(1, Math.min(10, Math.round(Number.isFinite(steps) ? steps : 1)))
+      : 1;
 
     if (this.enabled && (this.client || this.needsRebind)) {
       await this.enqueueCommand(async () => {
-        await this.writeTelegram(targetGA, bitValue, dpt);
+        for (let i = 0; i < pulseCount; i++) {
+          await this.writeTelegram(targetGA, bitValue, dpt);
+          if (i < pulseCount - 1 && this.stepDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, this.stepDelayMs));
+          }
+        }
       });
     }
 
@@ -484,14 +525,19 @@ export class KnxService extends EventEmitter {
         });
         if (updated) this.emitStateUpdate(updated);
       } else if (res.role === 'posHeight' || res.role === 'posSlat') {
-        const { raw, percent } = this.decodeTwoBytePosition(rawBuffer);
+        const { raw, percent } = decodeBlindPositionPercent(rawBuffer);
         const updated = updateBlindState(
           res.deviceId,
           res.role === 'posHeight'
             ? { heightPos: percent, rawHeightPos: raw }
             : { slatPos: percent, rawSlatPos: raw }
         );
-        if (updated) this.emitStateUpdate(updated);
+        if (updated) {
+          this.emitStateUpdate(updated);
+          if (res.deviceId === 'blind-west' || res.deviceId === 'blind-south') {
+            this.syncBlindsAllAggregate(res.role);
+          }
+        }
       } else if (res.role.startsWith('weather_')) {
         this.handleWeatherTelegram(res.role, rawBuffer);
       }
@@ -589,30 +635,54 @@ export class KnxService extends EventEmitter {
     return null;
   }
 
-  private decodeTwoBytePosition(buf: Buffer): { raw: number; percent: number } {
-    if (buf.length === 1) {
-      const raw = buf.readUInt8(0);
-      const percent = raw <= 100 ? raw : Math.round((raw / 255) * 100);
-      return { raw, percent };
-    }
-    if (buf.length >= 2) {
-      const raw = buf.readUInt16BE(0);
-      if (raw <= 100) {
-        return { raw, percent: raw };
+  private syncBlindsAllAggregate(role: 'posHeight' | 'posSlat'): void {
+    const children = ['blind-west', 'blind-south']
+      .map((id) => getKnxDeviceWithState(id))
+      .filter(
+        (d): d is Extract<KnxDeviceWithState, { type: 'blind' }> =>
+          Boolean(d && d.type === 'blind')
+      );
+
+    if (role === 'posHeight') {
+      const busKnown = children
+        .filter((c) => c.state.rawHeightPos !== undefined && c.state.heightPos !== undefined)
+        .map((c) => c.state.heightPos!);
+      const values =
+        busKnown.length > 0
+          ? busKnown
+          : children
+              .filter((c) => c.state.heightPos !== undefined)
+              .map((c) => c.state.heightPos!);
+      if (values.length > 0) {
+        const avg = Math.round(values.reduce((sum, v) => sum + v, 0) / values.length);
+        const updatedAll = updateBlindState('blinds-all', { heightPos: avg });
+        if (updatedAll) this.emitStateUpdate(updatedAll);
       }
-      if (raw <= 255) {
-        return { raw, percent: Math.round((raw / 255) * 100) };
+    } else {
+      const busKnown = children
+        .filter((c) => c.state.rawSlatPos !== undefined && c.state.slatPos !== undefined)
+        .map((c) => c.state.slatPos!);
+      const values =
+        busKnown.length > 0
+          ? busKnown
+          : children
+              .filter((c) => c.state.slatPos !== undefined)
+              .map((c) => c.state.slatPos!);
+      if (values.length > 0) {
+        const avg = Math.round(values.reduce((sum, v) => sum + v, 0) / values.length);
+        const updatedAll = updateBlindState('blinds-all', { slatPos: avg });
+        if (updatedAll) this.emitStateUpdate(updatedAll);
       }
-      return { raw, percent: Math.round((raw / 65535) * 100) };
     }
-    return { raw: 0, percent: 0 };
   }
 
   private handleIndicationPacket(packet: any): void {
     try {
-      this.lastTelegramTimestamp = new Date().toISOString();
       const cemi = packet?.cEMIMessage;
       if (!cemi || !cemi.npdu || !cemi.dstAddress) return;
+      const srcAddr = cemi.srcAddress?.toString?.();
+      if (srcAddr && srcAddr === this.physAddr) return;
+      this.lastTelegramTimestamp = new Date().toISOString();
       if (!cemi.npdu.isGroupWrite && !cemi.npdu.isGroupResponse) return;
 
       const ga = cemi.dstAddress.toString();
@@ -638,10 +708,10 @@ export class KnxService extends EventEmitter {
       this.client.read(target.ga).catch((err) => {
         console.warn(`[KNX] Startup read failed for ${target.ga}:`, err?.message ?? err);
       });
-      this.startupReadTimer = setTimeout(readNext, 100);
+      this.startupReadTimer = setTimeout(readNext, this.startupReadIntervalMs);
     };
 
-    this.startupReadTimer = setTimeout(readNext, 100);
+    this.startupReadTimer = setTimeout(readNext, this.startupReadIntervalMs);
   }
 
   private enqueueCommand(fn: () => Promise<void>): Promise<void> {

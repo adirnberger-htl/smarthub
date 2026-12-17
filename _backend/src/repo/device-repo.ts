@@ -47,6 +47,7 @@ export interface DeviceCommandDTO {
   brightness?: number;
   rgb?: string;
   blindAction?: BlindAction;
+  steps?: number;
   slatAngle?: number;
 }
 
@@ -132,14 +133,6 @@ const customStateStore = new Map<string, SmartDeviceState>([
       updatedAt: null,
     },
   ],
-  [
-    'blinds-all',
-    {
-      lastAction: null,
-      slatAngle: 0,
-      updatedAt: null,
-    },
-  ],
 ]);
 
 export function getDeviceDefinition(id: string): DeviceDefinition | undefined {
@@ -152,11 +145,7 @@ export function toSmartDeviceFromKnx(knxDevice: KnxDeviceWithState): SmartDevice
 
   if (knxDevice.type === 'blind') {
     const blindState = (knxDevice as KnxBlindDeviceConfig & { state: KnxBlindState }).state;
-    const customState = customStateStore.get(def.id);
-    const slatAngle =
-      blindState.slatPos !== undefined
-        ? blindState.slatPos
-        : customState?.slatAngle ?? 0;
+    const slatAngle = blindState.slatPos ?? 0;
 
     return {
       id: def.id,
@@ -168,7 +157,7 @@ export function toSmartDeviceFromKnx(knxDevice: KnxDeviceWithState): SmartDevice
         lastAction: blindState.lastAction,
         ...(blindState.heightPos !== undefined ? { heightPos: blindState.heightPos } : {}),
         slatAngle,
-        updatedAt: blindState.updatedAt ?? customState?.updatedAt ?? null,
+        updatedAt: blindState.updatedAt,
       },
     };
   }
