@@ -219,7 +219,8 @@ export class DeviceService extends EventEmitter {
       }
 
       const stepAction: BlindAction = delta > 0 ? 'stepDown' : 'stepUp';
-      const stepCount = Math.max(1, Math.min(10, Math.round(Math.abs(delta) / 5)));
+      // Calibrated empirically to KZ West actuator 1.2.2 (~10.5% per DPT 1.007 step)
+      const stepCount = Math.max(1, Math.min(10, Math.round(Math.abs(delta) / 10.5)));
       await this.knxService.controlBlind(id, stepAction, stepCount);
       return getSmartDevice(id)!;
     }

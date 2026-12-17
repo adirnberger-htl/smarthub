@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { KNXClientEvents } from 'knxultimate';
+import { KNXClientEvents, dptlib } from 'knxultimate';
 import { closeDb } from '../src/db/sqlite.js';
 import {
   decodeBlindPositionPercent,
@@ -1359,25 +1359,25 @@ test('DeviceService multi-step blindAction and legacy slatAngle (zero-delta no-o
       DeviceValidationError
     );
 
-    // 4. Legacy slatAngle with zero delta is a strict no-op (0 telegrams!)
+    // 4. Zero-delta slatAngle is a strict no-op (0 telegrams); non-zero delta sends calibrated direct step pulses (~10.5%/step)
     writes.length = 0;
     const unchanged = await devService.executeCommand('blinds-all', { slatAngle: 50 });
     assert.equal(writes.length, 0);
     assert.equal(unchanged.state.slatAngle, 50);
 
-    // 5. Legacy slatAngle with +20 delta -> 4 stepDown pulses, does NOT fabricate fake slatPos
+    // +20 delta -> round(20/10.5) = 2 stepDown pulses, does NOT fabricate fake slatPos
     writes.length = 0;
     await devService.executeCommand('blinds-all', { slatAngle: 70 });
-    assert.equal(writes.length, 4);
+    assert.equal(writes.length, 2);
     assert.deepEqual(writes[0], { ga: '0/1/36', value: 1, dpt: '1.007' });
     assert.equal(devService.getDevice('blinds-all')?.state.slatAngle, 50);
     assert.equal(devService.getDevice('blind-west')?.state.slatAngle, 50);
     assert.equal(devService.getDevice('blind-south')?.state.slatAngle, 50);
 
-    // 6. Legacy slatAngle with -15 delta -> 3 stepUp pulses, does NOT fabricate fake slatPos
+    // -15 delta -> round(15/10.5) = 1 stepUp pulse, does NOT fabricate fake slatPos
     writes.length = 0;
     await devService.executeCommand('blinds-all', { slatAngle: 35 });
-    assert.equal(writes.length, 3);
+    assert.equal(writes.length, 1);
     assert.deepEqual(writes[0], { ga: '0/1/36', value: 0, dpt: '1.007' });
     assert.equal(devService.getDevice('blinds-all')?.state.slatAngle, 50);
   } finally {
@@ -1385,5 +1385,112 @@ test('DeviceService multi-step blindAction and legacy slatAngle (zero-delta no-o
     updateBlindState('blind-west', { heightPos: 0, slatPos: 0 });
     updateBlindState('blind-south', { heightPos: 0, slatPos: 0 });
     updateBlindState('blinds-all', { heightPos: 0, slatPos: 0 });
+  }
+});
+
+test('KNX desk-light uses DPT 5.004 raw 0..100 encoding, omits trailing switchGA=ON on brightness>0, and decodes raw incoming dim byte', async () => {
+  // 1. Verify dimGA 0/0/96 is registered as DPT 5.004
+  const resolved = resolveGroupAddress('0/0/96');
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].deviceId, 'desk-light');
+  assert.equal(resolved[0].role, 'dim');
+  assert.equal(resolved[0].dpt, '5.004');
+
+  // Verify knxultimate DPT 5.004 encodes raw 0..100 byte without x2.55 scaling
+  for (const val of [0, 5, 35, 75, 100]) {
+    const apdu: any = {};
+    dptlib.populateAPDU(val, apdu, '5.004');
+    assert.deepEqual(apdu.data, Buffer.from([val]));
+  }
+
+  const writes: Array<{ ga: string; value: unknown; dpt: string; rawByte?: number }> = [];
+  const knx = new KnxService({
+    networkCheckIntervalMs: 0,
+    startupReadIntervalMs: 60000,
+    resolveLocalIp: () => '10.42.0.25',
+    createClient: (options) => {
+      const emitter = new EventEmitter() as any;
+      emitter._options = options;
+      emitter.Connect = () => emitter.emit(KNXClientEvents.connected);
+      emitter.Disconnect = async () => {};
+      emitter.read = async () => {};
+      emitter.write = async (ga: string, value: unknown, dpt: string) => {
+        const apdu: any = {};
+        dptlib.populateAPDU(value, apdu, dpt);
+        writes.push({
+          ga,
+          value,
+          dpt,
+          rawByte: Buffer.isBuffer(apdu.data) ? apdu.data[0] : undefined,
+        });
+      };
+      return emitter;
+    },
+  });
+
+  const devService = new DeviceService(knx);
+  knx.start();
+  try {
+    // Start OFF at brightness 0
+    updateLightState('desk-light', { on: false, brightness: 0 });
+
+    // brightness: 5 -> ONLY 0/0/96 with raw 5 (DPT 5.004), NO 0/0/95 switchGA=ON
+    writes.length = 0;
+    const res5 = await devService.executeCommand('desk-light', { brightness: 5 });
+    assert.deepEqual(writes, [{ ga: '0/0/96', value: 5, dpt: '5.004', rawByte: 5 }]);
+    assert.equal(res5.state.on, true);
+    assert.equal(res5.state.brightness, 5);
+
+    // brightness: 75 -> ONLY 0/0/96 with raw 75 (DPT 5.004)
+    writes.length = 0;
+    const res75 = await devService.executeCommand('desk-light', { brightness: 75 });
+    assert.deepEqual(writes, [{ ga: '0/0/96', value: 75, dpt: '5.004', rawByte: 75 }]);
+    assert.equal(res75.state.on, true);
+    assert.equal(res75.state.brightness, 75);
+
+    // brightness: 100 -> ONLY 0/0/96 with raw 100 (DPT 5.004)
+    writes.length = 0;
+    const res100 = await devService.executeCommand('desk-light', { brightness: 100 });
+    assert.deepEqual(writes, [{ ga: '0/0/96', value: 100, dpt: '5.004', rawByte: 100 }]);
+    assert.equal(res100.state.on, true);
+    assert.equal(res100.state.brightness, 100);
+
+    // { on: true, brightness: 35 } -> ONLY 0/0/96 with raw 35 (DPT 5.004), NO 0/0/95=ON
+    writes.length = 0;
+    const res35 = await devService.executeCommand('desk-light', { on: true, brightness: 35 });
+    assert.deepEqual(writes, [{ ga: '0/0/96', value: 35, dpt: '5.004', rawByte: 35 }]);
+    assert.equal(res35.state.on, true);
+    assert.equal(res35.state.brightness, 35);
+
+    // brightness: 0 -> writes 0/0/96=0 (DPT 5.004) AND 0/0/95=false (DPT 1.001)
+    writes.length = 0;
+    const res0 = await devService.executeCommand('desk-light', { brightness: 0 });
+    assert.deepEqual(writes, [
+      { ga: '0/0/96', value: 0, dpt: '5.004', rawByte: 0 },
+      { ga: '0/0/95', value: false, dpt: '1.001', rawByte: 0 },
+    ]);
+    assert.equal(res0.state.on, false);
+    assert.equal(res0.state.brightness, 0);
+
+    // Pure switch command { on: true } still writes 0/0/95 (DPT 1.001)
+    writes.length = 0;
+    const resSwitchOn = await devService.executeCommand('desk-light', { on: true });
+    assert.deepEqual(writes, [{ ga: '0/0/95', value: true, dpt: '1.001', rawByte: 1 }]);
+    assert.equal(resSwitchOn.state.on, true);
+
+    // Incoming 0/0/96 raw byte 40 decodes as brightness 40 (NOT 40/255*100 = 16)
+    knx.handleIncomingTelegram('0/0/96', Buffer.from([40]));
+    const afterIncoming = devService.getDevice('desk-light')!;
+    assert.equal(afterIncoming.state.brightness, 40);
+    assert.equal(afterIncoming.state.on, true);
+
+    // Incoming 0/0/96 raw byte 0 decodes as brightness 0, on: false
+    knx.handleIncomingTelegram('0/0/96', Buffer.from([0]));
+    const afterZero = devService.getDevice('desk-light')!;
+    assert.equal(afterZero.state.brightness, 0);
+    assert.equal(afterZero.state.on, false);
+  } finally {
+    await knx.stop();
+    updateLightState('desk-light', { on: false, brightness: 0 });
   }
 });

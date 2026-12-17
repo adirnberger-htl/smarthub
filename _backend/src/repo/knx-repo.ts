@@ -199,7 +199,7 @@ for (const device of KZ_WEST_DEVICES) {
     registerGa(device.altSwitchGA, { deviceId: device.id, role: 'altSwitch', dpt: '1.001' });
     registerGa(device.statusGA, { deviceId: device.id, role: 'status', dpt: '1.001' });
     registerGa(device.altStatusGA, { deviceId: device.id, role: 'altStatus', dpt: '1.001' });
-    registerGa(device.dimGA, { deviceId: device.id, role: 'dim', dpt: '5.001' });
+    registerGa(device.dimGA, { deviceId: device.id, role: 'dim', dpt: '5.004' });
   } else {
     stateStore.set(device.id, {
       lastAction: null,
@@ -388,7 +388,7 @@ export function getStartupReadGroupAddresses(): Array<{ ga: string; dpt: string 
       const candidates: Array<{ ga?: string; dpt: string }> = [
         { ga: device.statusGA ?? device.switchGA, dpt: '1.001' },
         { ga: device.altStatusGA, dpt: '1.001' },
-        { ga: device.dimGA, dpt: '5.001' },
+        { ga: device.dimGA, dpt: '5.004' },
       ];
       for (const c of candidates) {
         if (c.ga && !seen.has(c.ga)) {

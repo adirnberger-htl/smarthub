@@ -45,6 +45,7 @@ DDC_DEST_WRITE_BYTE = 0x6E
 DDC_HOST_SOURCE_ADDR = 0x51
 DDC_HOST_DEST_ADDR = 0x50
 DDC_VCP_BRIGHTNESS = 0x10
+DDC_MAX_RAW_DEFAULT = 38
 
 DEFAULT_PRESENCE_CONFIG: Dict[str, Any] = {
     "version": 0,
@@ -868,6 +869,31 @@ def decode_ddc_vcp_reply(
     return cur_val, max_val
 
 
+def parse_ddc_max_raw_env(default: int = DDC_MAX_RAW_DEFAULT) -> int:
+    """Parse TOF_DDC_MAX_RAW from environment and clamp safely into 1..100."""
+    return min(100, parse_int_env("TOF_DDC_MAX_RAW", default, minimum=1))
+
+
+def scale_logical_to_raw_brightness(
+    logical_pct: int,
+    max_raw: int = DDC_MAX_RAW_DEFAULT,
+) -> int:
+    """Map logical 0..100% brightness linearly onto panel hardware VCP 0x10 range 0..max_raw."""
+    clamped_max = max(1, min(100, int(round(max_raw))))
+    clamped_logical = max(0, min(100, int(round(logical_pct))))
+    return max(0, min(clamped_max, int(round(clamped_logical * clamped_max / 100.0))))
+
+
+def scale_raw_to_logical_brightness(
+    raw_val: int,
+    max_raw: int = DDC_MAX_RAW_DEFAULT,
+) -> int:
+    """Map hardware VCP 0x10 value 0..max_raw back into logical 0..100% brightness."""
+    clamped_max = max(1, min(100, int(round(max_raw))))
+    clamped_raw = max(0, min(clamped_max, int(round(raw_val))))
+    return max(0, min(100, int(round(clamped_raw * 100.0 / clamped_max))))
+
+
 class DdcBrightnessController:
     """Error-isolated HDMI DDC/CI VCP 0x10 brightness controller over /dev/i2c-2 (0x37)."""
 
@@ -875,6 +901,7 @@ class DdcBrightnessController:
         self,
         bus_num: int = DDC_I2C_BUS_DEFAULT,
         addr: int = DDC_I2C_ADDR,
+        max_raw: int = DDC_MAX_RAW_DEFAULT,
         bus_factory: Optional[Callable[[int], Any]] = None,
         read_msg_factory: Optional[Callable[[int, int], Any]] = None,
         error_backoff_s: float = 1.5,
@@ -882,6 +909,7 @@ class DdcBrightnessController:
     ) -> None:
         self.bus_num = int(bus_num)
         self.addr = int(addr)
+        self.max_raw = max(1, min(100, int(round(max_raw))))
         self._bus_factory = bus_factory
         self._read_msg_factory = read_msg_factory
         self.error_backoff_s = max(0.2, float(error_backoff_s))
@@ -890,6 +918,11 @@ class DdcBrightnessController:
         self._backoff_until: float = 0.0
         self._last_error_log_at: float = -1e9
         self._last_written: Optional[int] = None
+        self._last_written_raw: Optional[int] = None
+
+    def reset_cache(self) -> None:
+        self._last_written = None
+        self._last_written_raw = None
 
     def _ensure_bus(self) -> Any:
         if self._bus is not None:
@@ -921,15 +954,20 @@ class DdcBrightnessController:
         if not force and ts < self._backoff_until:
             return False
         clamped = max(0, min(100, int(round(value))))
-        reg, data = encode_ddc_set_vcp(DDC_VCP_BRIGHTNESS, clamped)
+        raw_val = scale_logical_to_raw_brightness(clamped, self.max_raw)
+        if not force and self._last_written_raw is not None and self._last_written_raw == raw_val:
+            self._last_written = clamped
+            return True
+        reg, data = encode_ddc_set_vcp(DDC_VCP_BRIGHTNESS, raw_val)
         try:
             bus = self._ensure_bus()
             bus.write_i2c_block_data(self.addr, reg, data)
             self._backoff_until = 0.0
             self._last_written = clamped
+            self._last_written_raw = raw_val
             return True
         except Exception as exc:
-            self._handle_error(f"set_brightness({clamped})", exc, ts)
+            self._handle_error(f"set_brightness({clamped}%->raw={raw_val})", exc, ts)
             return False
 
     def get_brightness(self, now: Optional[float] = None, wait_s: float = 0.05) -> Optional[int]:
@@ -957,12 +995,21 @@ class DdcBrightnessController:
                 return None
             cur_val, _max_val = decoded
             self._backoff_until = 0.0
-            return max(0, min(100, int(cur_val)))
+            if cur_val < 0 or cur_val > self.max_raw:
+                LOG.info(
+                    "DDC/CI raw brightness %d exceeds calibrated max_raw=%d; forcing resync on next write",
+                    cur_val,
+                    self.max_raw,
+                )
+                self._last_written_raw = None
+                return None
+            return scale_raw_to_logical_brightness(cur_val, self.max_raw)
         except Exception as exc:
             self._handle_error("get_brightness", exc, ts)
             return None
 
     def close(self) -> None:
+        self.reset_cache()
         if self._bus is not None:
             try:
                 self._bus.close()
@@ -1203,6 +1250,7 @@ def run_agent() -> int:
     pinctrl_bin = os.environ.get("PINCTRL_BIN", "/usr/bin/pinctrl").strip() or "/usr/bin/pinctrl"
     timing_budget_ms = parse_int_env("VL53L1X_TIMING_BUDGET_MS", 100, minimum=20)
     ddc_bus_num = parse_int_env("DDC_I2C_BUS", DDC_I2C_BUS_DEFAULT, minimum=0)
+    ddc_max_raw = parse_ddc_max_raw_env(DDC_MAX_RAW_DEFAULT)
     cache_path = os.environ.get("TOF_CONFIG_CACHE_PATH", DEFAULT_CONFIG_CACHE_PATH).strip() or DEFAULT_CONFIG_CACHE_PATH
 
     if not token:
@@ -1231,7 +1279,7 @@ def run_agent() -> int:
     )
 
     gpio = GpioController(pin=gpio_pin, pinctrl_bin=pinctrl_bin, refresh_interval_s=1.0)
-    ddc = DdcBrightnessController(bus_num=ddc_bus_num)
+    ddc = DdcBrightnessController(bus_num=ddc_bus_num, max_raw=ddc_max_raw)
     sensor = TofSensorReader(timing_budget_ms=timing_budget_ms)
     sensor.configure_roi(
         active_config["roiWidth"],
@@ -1297,13 +1345,14 @@ def run_agent() -> int:
     last_state = sm.state
 
     LOG.info(
-        "Starting ToF presence agent -> %s (tick=%dms, active=%dms, idle=%dms, gpio=%d, ddc_bus=%d, initial_state=%s)",
+        "Starting ToF presence agent -> %s (tick=%dms, active=%dms, idle=%dms, gpio=%d, ddc_bus=%d, ddc_max_raw=%d, initial_state=%s)",
         endpoint_url,
         local_tick_ms,
         active_interval_ms,
         idle_interval_ms,
         gpio_pin,
         ddc_bus_num,
+        ddc_max_raw,
         sm.state,
     )
 
@@ -1330,6 +1379,8 @@ def run_agent() -> int:
                     fader.note_written(pre_sleep_val)
                     time.sleep(0.05)
         confirmed = gpio.set_display(target_on)
+        if not confirmed:
+            ddc.reset_cache()
         fader.on_display_power_change(
             confirmed,
             bool(active_config["wakeFadeEnabled"]),

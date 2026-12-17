@@ -208,54 +208,112 @@ const scrollPause = computed(() => {
   return pauseMap[speed] ?? 3000
 })
 
+const timelineInnerRef = ref<HTMLElement | null>(null)
+const osdVisibleState = useState<{ visible?: boolean }>('smarthub-device-osd')
+let pauseTimerId: ReturnType<typeof setTimeout> | null = null
+
+function clearAutoscrollTimers() {
+  if (animationFrameId !== null) {
+    cancelAnimationFrame(animationFrameId)
+    animationFrameId = null
+  }
+  if (pauseTimerId !== null) {
+    clearTimeout(pauseTimerId)
+    pauseTimerId = null
+  }
+}
+
 function startAutoscroll() {
   stopAutoscroll()
   const el = timelineRef.value
-  if (!el || el.scrollHeight <= el.clientHeight) return
-  let direction = 1
-  let scrollPos = el.scrollTop
-  let lastTime = performance.now()
-  let pauseUntil = performance.now() + (scrollPause.value / 2)
+  const inner = timelineInnerRef.value
+  if (!el || !inner) return
+  inner.style.transform = 'translate3d(0, 0, 0)'
+  const maxScroll = Math.max(0, inner.scrollHeight - el.clientHeight)
+  if (maxScroll <= 1) return
+
+  let direction: 1 | -1 = 1
+  let scrollPos = 0
+  let lastTime = 0
+  let lastPaintTime = 0
+  const isKiosk =
+    typeof document !== 'undefined' && document.documentElement.dataset.kiosk === 'true'
+  const minFrameMs = isKiosk ? 32 : 16
+
+  const scheduleResume = (delayMs: number) => {
+    clearAutoscrollTimers()
+    pauseTimerId = setTimeout(() => {
+      pauseTimerId = null
+      if (!timelineRef.value || !timelineInnerRef.value) return
+      if (isHovered.value || osdVisibleState.value?.visible) {
+        scheduleResume(250)
+        return
+      }
+      lastTime = performance.now()
+      lastPaintTime = lastTime
+      animationFrameId = requestAnimationFrame(tick)
+    }, delayMs)
+  }
+
   const tick = (now: number) => {
-    const el = timelineRef.value
-    if (!el) return
-    if (isHovered.value) { scrollPos = el.scrollTop; lastTime = now; animationFrameId = requestAnimationFrame(tick); return }
-    if (now < pauseUntil) { scrollPos = el.scrollTop; lastTime = now; animationFrameId = requestAnimationFrame(tick); return }
-    const elapsed = (now - lastTime) / 1000
+    animationFrameId = null
+    const container = timelineRef.value
+    const track = timelineInnerRef.value
+    if (!container || !track) return
+    if (isHovered.value || osdVisibleState.value?.visible) {
+      scheduleResume(250)
+      return
+    }
+    if (now - lastPaintTime < minFrameMs) {
+      animationFrameId = requestAnimationFrame(tick)
+      return
+    }
+    const elapsed = Math.min(0.1, (now - lastTime) / 1000)
     lastTime = now
-    const maxScroll = el.scrollHeight - el.clientHeight
+    lastPaintTime = now
+
     if (direction === 1) {
       scrollPos += scrollSpeed.value * elapsed
-      if (scrollPos >= maxScroll) { scrollPos = maxScroll; direction = -1; pauseUntil = now + scrollPause.value }
+      if (scrollPos >= maxScroll) {
+        scrollPos = maxScroll
+        direction = -1
+        track.style.transform = `translate3d(0, -${scrollPos.toFixed(1)}px, 0)`
+        scheduleResume(scrollPause.value)
+        return
+      }
     } else {
       scrollPos -= scrollSpeed.value * elapsed
-      if (scrollPos <= 0) { scrollPos = 0; direction = 1; pauseUntil = now + scrollPause.value }
+      if (scrollPos <= 0) {
+        scrollPos = 0
+        direction = 1
+        track.style.transform = 'translate3d(0, 0, 0)'
+        scheduleResume(scrollPause.value)
+        return
+      }
     }
-    const nextScroll = Math.round(scrollPos)
-    if (el.scrollTop !== nextScroll) {
-      el.scrollTop = nextScroll
-    }
+    track.style.transform = `translate3d(0, -${scrollPos.toFixed(1)}px, 0)`
     animationFrameId = requestAnimationFrame(tick)
   }
-  animationFrameId = requestAnimationFrame(tick)
+
+  scheduleResume(scrollPause.value / 2)
 }
 
 function stopAutoscroll() {
-  if (animationFrameId !== null) { cancelAnimationFrame(animationFrameId); animationFrameId = null }
+  clearAutoscrollTimers()
+  if (timelineInnerRef.value) {
+    timelineInnerRef.value.style.transform = 'translate3d(0, 0, 0)'
+  }
 }
 
 watch([route, loading], async () => { await nextTick(); startAutoscroll() })
 
 let resizeObserver: ResizeObserver | null = null
-let mutationObserver: MutationObserver | null = null
 
 watch(timelineRef, (newEl, oldEl) => {
-  if (oldEl) { if (resizeObserver) resizeObserver.unobserve(oldEl); if (mutationObserver) mutationObserver.disconnect() }
+  if (oldEl && resizeObserver) resizeObserver.unobserve(oldEl)
   if (newEl) {
     if (!resizeObserver) resizeObserver = new ResizeObserver(() => startAutoscroll())
     resizeObserver.observe(newEl)
-    if (!mutationObserver) mutationObserver = new MutationObserver(() => startAutoscroll())
-    mutationObserver.observe(newEl, { childList: true, subtree: true, characterData: true })
     nextTick(() => startAutoscroll())
   } else stopAutoscroll()
 })
@@ -263,7 +321,6 @@ watch(timelineRef, (newEl, oldEl) => {
 onUnmounted(() => {
   stopAutoscroll()
   if (resizeObserver) resizeObserver.disconnect()
-  if (mutationObserver) mutationObserver.disconnect()
 })
 </script>
 
@@ -334,6 +391,7 @@ onUnmounted(() => {
         @mouseenter="isHovered = true"
         @mouseleave="isHovered = false"
       >
+        <div ref="timelineInnerRef" class="bus-widget__timeline-inner">
         <template v-for="(leg, index) in route?.legs || []" :key="index">
           <!-- Boarding Stop -->
           <div class="bus-widget__stop">
@@ -385,6 +443,7 @@ onUnmounted(() => {
             </div>
           </div>
         </template>
+        </div>
       </div>
 
       <div class="bus-widget__summary">
@@ -447,6 +506,11 @@ onUnmounted(() => {
   overflow: hidden; /* Prevent manual scroll and hide scrollbars */
   min-height: 0;
   padding-right: 8px;
+  contain: layout style;
+}
+
+.bus-widget__timeline-inner {
+  will-change: transform;
 }
 
 .bus-widget__stop {

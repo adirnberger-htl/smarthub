@@ -45,6 +45,33 @@
   --blind-window-bg: linear-gradient(180deg, #e0f2fe 0%, #f1f5f9 100%);
   --blind-slat-bg: linear-gradient(180deg, #ffffff 0%, #cbd5e1 100%);
   --blind-slat-edge: #94a3b8;
+  --blind-vp-out-day: #dbeafe;
+  --blind-vp-out-golden: #ffedd5;
+  --blind-vp-out-rain: #cbd5e1;
+  --blind-vp-out-night: #1e293b;
+  --blind-vp-in-dark: #f1f5f9;
+  --blind-vp-in-lit: #fef3c7;
+  --blind-vp-in-desk: #fef9c3;
+  --blind-vp-in-day: #e2e8f0;
+  --blind-vp-structure: #cbd5e1;
+  --blind-vp-floor: #e2e8f0;
+  --blind-vp-sill: #94a3b8;
+  --blind-vp-line: #94a3b8;
+  --blind-vp-blade: #334155;
+  --blind-vp-blade-lit: #1e293b;
+  --blind-vp-label: #475569;
+  --blind-vp-out-label: #64748b;
+  --blind-vp-out-label-night: #94a3b8;
+  --blind-vp-badge-bg: rgba(255, 255, 255, 0.92);
+  --blind-vp-badge-border: rgba(15, 23, 42, 0.14);
+  --blind-vp-badge-text: #0f172a;
+  --blind-vp-badge-lamp-bg: rgba(254, 243, 199, 0.96);
+  --blind-vp-badge-lamp-border: rgba(217, 119, 6, 0.45);
+  --blind-vp-badge-lamp-text: #92400e;
+  --blind-vp-badge-indoor-bg: rgba(219, 234, 254, 0.96);
+  --blind-vp-badge-indoor-border: rgba(37, 99, 235, 0.35);
+  --blind-vp-badge-indoor-text: #1e3a8a;
+  --blind-vp-target-accent: #d97706;
 
   /* Transit / Transport */
   --transit-tram: #ef4444;
@@ -100,6 +127,33 @@
   --blind-window-bg: linear-gradient(180deg, rgba(56, 189, 248, 0.16) 0%, rgba(17, 24, 39, 0.75) 100%);
   --blind-slat-bg: linear-gradient(180deg, #f8fafc 0%, #94a3b8 100%);
   --blind-slat-edge: rgba(255, 255, 255, 0.85);
+  --blind-vp-out-day: #163d66;
+  --blind-vp-out-golden: #3b2d47;
+  --blind-vp-out-rain: #2c3a4f;
+  --blind-vp-out-night: #0f1b33;
+  --blind-vp-in-dark: #182234;
+  --blind-vp-in-lit: #3d372f;
+  --blind-vp-in-desk: #2f2c28;
+  --blind-vp-in-day: #27364c;
+  --blind-vp-structure: #334155;
+  --blind-vp-floor: #111827;
+  --blind-vp-sill: #475569;
+  --blind-vp-line: #64748b;
+  --blind-vp-blade: #e2e8f0;
+  --blind-vp-blade-lit: #fef3c7;
+  --blind-vp-label: #94a3b8;
+  --blind-vp-out-label: #cbd5e1;
+  --blind-vp-out-label-night: #94a3b8;
+  --blind-vp-badge-bg: rgba(15, 23, 42, 0.88);
+  --blind-vp-badge-border: rgba(255, 255, 255, 0.16);
+  --blind-vp-badge-text: #f8fafc;
+  --blind-vp-badge-lamp-bg: rgba(120, 53, 15, 0.85);
+  --blind-vp-badge-lamp-border: rgba(253, 224, 71, 0.52);
+  --blind-vp-badge-lamp-text: #fef9c3;
+  --blind-vp-badge-indoor-bg: rgba(59, 130, 246, 0.36);
+  --blind-vp-badge-indoor-border: rgba(96, 165, 250, 0.52);
+  --blind-vp-badge-indoor-text: #eff6ff;
+  --blind-vp-target-accent: #fbbf24;
 
   /* Transit / Transport */
   --transit-tram: #f87171;
@@ -176,4 +230,37 @@ html[data-kiosk="true"] .motivation-widget__quote-card {
 
 html[data-kiosk="true"] .motivation-widget__footer {
   background: rgba(0, 0, 0, 0.52) !important;
+}
+
+html[data-kiosk="true"] .osd-hud {
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+html[data-kiosk="true"] .osd-fade-enter-active,
+html[data-kiosk="true"] .osd-fade-leave-active {
+  transition: none !important;
+}
+
+html[data-kiosk="true"] .osd-rail-step,
+html[data-kiosk="true"] .osd-rail-bar {
+  transition: none !important;
+  box-shadow: none !important;
+}
+
+html[data-kiosk="true"] .osd-color-swatch,
+html[data-kiosk="true"] .osd-spectrum-thumb {
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+html[data-kiosk="true"] .osd-progress-fill:not(.osd-progress-fill--blind) {
+  transition: none !important;
+}
+
+html[data-kiosk="true"] .weather-fade-enter-active,
+html[data-kiosk="true"] .weather-fade-leave-active,
+html[data-kiosk="true"] .quote-fade-enter-active,
+html[data-kiosk="true"] .quote-fade-leave-active {
+  transition: none !important;
 }

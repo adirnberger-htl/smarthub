@@ -515,12 +515,126 @@ class TestSmartHubTofAgent(unittest.TestCase):
         self.assertFalse(ddc.set_brightness(40, now=10.5))
         self.assertEqual(len(fail_state["writes"]), 0)
 
-        # After backoff and bus recovers -> succeeds
+        # After backoff and bus recovers -> succeeds and writes scaled raw byte (40% * 38 / 100 = 15)
         fail_state["should_fail"] = False
         self.assertTrue(ddc.set_brightness(40, now=11.5))
         self.assertEqual(len(fail_state["writes"]), 1)
         self.assertEqual(fail_state["writes"][0][0], 0x37)
         self.assertEqual(fail_state["writes"][0][1], 0x51)
+        self.assertEqual(fail_state["writes"][0][2][4], 15)
+
+    def test_ddc_linear_scaling_helpers_and_env_parsing(self):
+        self.assertEqual(agent.DDC_MAX_RAW_DEFAULT, 38)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(0, 38), 0)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(10, 38), 4)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(38, 38), 14)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(50, 38), 19)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(51, 38), 19)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(74, 38), 28)
+        self.assertEqual(agent.scale_logical_to_raw_brightness(100, 38), 38)
+
+        # Monotonic and never >= 39 across full 0..100 logical range
+        mapped = [agent.scale_logical_to_raw_brightness(v, 38) for v in range(101)]
+        self.assertEqual(mapped, sorted(mapped))
+        self.assertTrue(all(0 <= raw <= 38 for raw in mapped))
+
+        # Reverse scaling
+        self.assertEqual(agent.scale_raw_to_logical_brightness(0, 38), 0)
+        self.assertEqual(agent.scale_raw_to_logical_brightness(19, 38), 50)
+        self.assertEqual(agent.scale_raw_to_logical_brightness(38, 38), 100)
+
+        # Env parsing TOF_DDC_MAX_RAW
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TOF_DDC_MAX_RAW", None)
+            self.assertEqual(agent.parse_ddc_max_raw_env(), 38)
+        with patch.dict(os.environ, {"TOF_DDC_MAX_RAW": "100"}):
+            self.assertEqual(agent.parse_ddc_max_raw_env(), 100)
+        with patch.dict(os.environ, {"TOF_DDC_MAX_RAW": "60"}):
+            self.assertEqual(agent.parse_ddc_max_raw_env(), 60)
+        with patch.dict(os.environ, {"TOF_DDC_MAX_RAW": "0"}):
+            self.assertEqual(agent.parse_ddc_max_raw_env(), 1)
+        with patch.dict(os.environ, {"TOF_DDC_MAX_RAW": "250"}):
+            self.assertEqual(agent.parse_ddc_max_raw_env(), 100)
+        with patch.dict(os.environ, {"TOF_DDC_MAX_RAW": "invalid"}):
+            self.assertEqual(agent.parse_ddc_max_raw_env(), 38)
+
+    def test_ddc_controller_scaling_dedup_force_reset_and_readback(self):
+        raw_writes = []
+        reply_holder = {"raw_val": 19}
+
+        class FakeBus:
+            def write_i2c_block_data(self, addr, reg, data):
+                if len(data) == 6 and data[1] == 0x03:
+                    val = (data[3] << 8) | data[4]
+                    raw_writes.append(val)
+
+            def i2c_rdwr(self, msg):
+                cur = reply_holder["raw_val"]
+                prefix = [0x6E, 0x88, 0x02, 0x00, 0x10, 0x00, 0x00, 0x64, (cur >> 8) & 0xFF, cur & 0xFF]
+                chk = agent.ddc_checksum([0x50] + prefix)
+                msg[:] = prefix + [chk, 0x00]
+
+            def close(self):
+                pass
+
+        ddc = agent.DdcBrightnessController(
+            bus_num=2,
+            addr=0x37,
+            max_raw=38,
+            bus_factory=lambda _bus: FakeBus(),
+            read_msg_factory=lambda _addr, _n: [0] * _n,
+        )
+
+        # 0% -> 0, 50% -> 19, 51% -> 19 (skipped duplicate), 100% -> 38
+        self.assertTrue(ddc.set_brightness(0, now=1.0))
+        self.assertTrue(ddc.set_brightness(50, now=1.1))
+        self.assertTrue(ddc.set_brightness(51, now=1.2))  # maps to 19 -> deduplicated!
+        self.assertEqual(ddc._last_written, 51)
+        self.assertTrue(ddc.set_brightness(51, now=1.3, force=True))  # force bypasses dedup
+        self.assertTrue(ddc.set_brightness(100, now=1.4))
+        self.assertEqual(raw_writes, [0, 19, 19, 38])
+        self.assertTrue(all(v <= 38 for v in raw_writes))
+
+        # reset_cache() allows same raw value to write again (e.g., after display power-off)
+        ddc.reset_cache()
+        self.assertTrue(ddc.set_brightness(100, now=1.5))
+        self.assertEqual(raw_writes[-1], 38)
+        self.assertEqual(len(raw_writes), 5)
+
+        # Reverse-scaled readback: raw 0 -> 0%, raw 19 -> 50%, raw 38 -> 100%
+        reply_holder["raw_val"] = 0
+        self.assertEqual(ddc.get_brightness(now=2.0, wait_s=0), 0)
+        reply_holder["raw_val"] = 19
+        self.assertEqual(ddc.get_brightness(now=2.1, wait_s=0), 50)
+        reply_holder["raw_val"] = 38
+        self.assertEqual(ddc.get_brightness(now=2.2, wait_s=0), 100)
+
+        # Out-of-range raw readback (> max_raw=38) returns None and clears write cache
+        reply_holder["raw_val"] = 50
+        self.assertIsNone(ddc.get_brightness(now=2.3, wait_s=0))
+        self.assertIsNone(ddc._last_written_raw)
+
+        # Custom max_raw=100 passes through 1:1
+        raw_writes_100 = []
+
+        class FakeBus100:
+            def write_i2c_block_data(self, addr, reg, data):
+                if len(data) == 6 and data[1] == 0x03:
+                    raw_writes_100.append((data[3] << 8) | data[4])
+
+            def close(self):
+                pass
+
+        ddc100 = agent.DdcBrightnessController(
+            bus_num=2,
+            addr=0x37,
+            max_raw=100,
+            bus_factory=lambda _bus: FakeBus100(),
+        )
+        self.assertTrue(ddc100.set_brightness(0, now=3.0))
+        self.assertTrue(ddc100.set_brightness(50, now=3.1))
+        self.assertTrue(ddc100.set_brightness(100, now=3.2))
+        self.assertEqual(raw_writes_100, [0, 50, 100])
 
 
 if __name__ == "__main__":

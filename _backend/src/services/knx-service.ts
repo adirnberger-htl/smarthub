@@ -118,6 +118,7 @@ export interface KnxServiceDeps {
   resolveLocalIp?: (knxInterface?: string) => string | undefined;
   networkCheckIntervalMs?: number;
   startupReadIntervalMs?: number;
+  minCommandIntervalMs?: number;
   stepDelayMs?: number;
   physAddr?: string;
 }
@@ -149,6 +150,7 @@ export class KnxService extends EventEmitter {
     this.resolveLocalIpFn = deps.resolveLocalIp ?? resolveKnxLocalIp;
     this.networkCheckIntervalMs = deps.networkCheckIntervalMs ?? 5000;
     this.startupReadIntervalMs = deps.startupReadIntervalMs ?? 280;
+    this.minCommandIntervalMs = deps.minCommandIntervalMs ?? 50;
     this.stepDelayMs = deps.stepDelayMs ?? 180;
     this.physAddr = deps.physAddr ?? (process.env.KNX_PHYS_ADDR || '1.2.6');
   }
@@ -406,23 +408,23 @@ export class KnxService extends EventEmitter {
         throw new Error(`Device ${id} does not support dimming`);
       }
       const clamped = Math.max(0, Math.min(100, Math.round(payload.brightness)));
-      const shouldBeOn = payload.on !== undefined ? Boolean(payload.on) : clamped > 0;
+      const turningOff = clamped === 0 || payload.on === false;
+      const shouldBeOn = !turningOff;
+      const dimValue = turningOff ? 0 : clamped;
 
       if (this.enabled && (this.client || this.needsRebind)) {
         await this.enqueueCommand(async () => {
-          await this.writeTelegram(device.dimGA!, clamped, '5.001');
-        });
-        if (payload.on !== undefined || clamped === 0 || clamped > 0) {
-          await this.enqueueCommand(async () => {
-            await this.writeTelegram(device.switchGA, shouldBeOn, '1.001');
+          await this.writeTelegram(device.dimGA!, dimValue, '5.004');
+          if (turningOff) {
+            await this.writeTelegram(device.switchGA, false, '1.001');
             if (device.altSwitchGA) {
-              await this.writeTelegram(device.altSwitchGA, shouldBeOn, '1.001');
+              await this.writeTelegram(device.altSwitchGA, false, '1.001');
             }
-          });
-        }
+          }
+        });
       }
 
-      const updated = updateLightState(id, { on: shouldBeOn, brightness: clamped })!;
+      const updated = updateLightState(id, { on: shouldBeOn, brightness: dimValue })!;
       this.emitStateUpdate(updated);
       return updated;
     }
@@ -504,7 +506,7 @@ export class KnxService extends EventEmitter {
         const updated = updateLightState(res.deviceId, { on: val });
         if (updated) this.emitStateUpdate(updated);
       } else if (res.role === 'dim') {
-        const decoded = Number(dptlib.fromBuffer(rawBuffer, dptlib.resolve('5.001')));
+        const decoded = Number(dptlib.fromBuffer(rawBuffer, dptlib.resolve('5.004')));
         if (!Number.isNaN(decoded)) {
           const brightness = Math.max(0, Math.min(100, Math.round(decoded)));
           const updated = updateLightState(res.deviceId, {

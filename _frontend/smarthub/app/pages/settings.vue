@@ -1626,13 +1626,13 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="routines-section-header hardware-subheader">
-          <h3><i class="fa-solid fa-list-ol section-heading-icon"></i>Rotary Knob Click Cycle Order (Slots 1–4)</h3>
+          <h3><i class="fa-solid fa-list-ol section-heading-icon"></i>Rotary Knob Click Cycle Order (Slots 1–3)</h3>
         </div>
 
         <div class="routine-card">
           <div class="settings-card-body hardware-card-body">
             <p class="helper-text hardware-intro">
-              Configure the order of the 4 rotary knob modes when clicking the knob (`1st click → 2nd click → 3rd click → 4th click → 5th click closes`). This order is also shown on the vertical progress rail on the right side of the HUD.
+              Configure the order of the 3 rotary knob light modes when clicking the knob (`1st click → 2nd click → 3rd click → 4th click closes`). Blinds are controlled directly via Buttons 2 &amp; 3 (short press = 1 slat step / stop, hold 0.4s = full up/down).
             </p>
 
             <div

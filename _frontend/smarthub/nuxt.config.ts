@@ -33,7 +33,7 @@ export default defineNuxtConfig({
   },
   vite: {
     optimizeDeps: {
-      include: ['three', 'leaflet'],
+      include: ['leaflet'],
     },
     server: {
       proxy: {
