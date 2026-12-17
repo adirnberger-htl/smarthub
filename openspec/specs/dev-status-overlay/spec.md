@@ -11,7 +11,7 @@ The system SHALL provide a developer diagnostics toggle in user settings, persis
 
 #### Scenario: User toggles dev diagnostics on
 - **WHEN** the user enables the developer diagnostics toggle in Settings
-- **THEN** the preference is saved to user settings and the diagnostic overlays appear in the top-left and top-right corners across all application routes
+- **THEN** the preference is saved to user settings and the diagnostic overlays appear across all authenticated application routes (excluding `/login`)
 
 #### Scenario: User toggles dev diagnostics off
 - **WHEN** the user disables the developer diagnostics toggle in Settings
@@ -150,3 +150,21 @@ The frontend developer overlay SHALL render a collapsible high-contrast `TOF & D
 #### Scenario: Live ambient brightness breakdown in dev overlay
 - **WHEN** developer mode is enabled and the backend streams `currentBrightness: 42`, `targetBrightness: 74`, and `ambient: { mode: "auto", daylightScore: 0.35, artificialScore: 0.78 }`
 - **THEN** the `TOF & DISPLAY` card displays the live brightness percentage (and target while gliding) plus the `SUN` and `LIT` ambient breakdown scores so lighting weights can be verified live
+
+### Requirement: Backend log ring buffer and authenticated log stream endpoints
+The backend system SHALL capture `console` output into a bounded in-memory ring buffer (default capacity 200 entries) and expose authenticated `GET /api/dev/logs` and `GET /api/dev/logs/stream` SSE endpoints supporting incremental catch-up via `since` query parameter or `Last-Event-ID` header.
+
+#### Scenario: Authenticated client streams live backend logs
+- **WHEN** an authenticated client connects to `GET /api/dev/logs/stream`
+- **THEN** the server immediately emits a `log-backlog` SSE event with buffered entries and streams subsequent entries as `log-entry` SSE events with monotonic IDs, cleaning up listeners and keep-alive timers on disconnect
+
+#### Scenario: Unauthenticated client requests backend logs
+- **WHEN** an unauthenticated client sends `GET /api/dev/logs` or `GET /api/dev/logs/stream`
+- **THEN** the server returns HTTP 401 Unauthorized
+
+### Requirement: Collapsible bottom-right live terminal HUD card
+The frontend developer overlay SHALL render a collapsible high-contrast `LIVE TERMINAL` HUD card in the bottom-right corner when developer mode is active, streaming backend logs via `GET /api/dev/logs/stream` with a 4-second `GET /api/dev/logs` polling fallback, and providing `PAUSE`/`RESUME` (with queued log counter badge while paused) and `CLR` controls.
+
+#### Scenario: Pausing and resuming the live terminal viewer
+- **WHEN** the user clicks `PAUSE` on the `LIVE TERMINAL` HUD card while new backend log entries arrive
+- **THEN** the terminal freezes its displayed scroll output, increments the queued entry badge, and flushes queued entries when the user clicks `RESUME`

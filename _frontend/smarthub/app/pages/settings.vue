@@ -20,7 +20,7 @@ import {
   formatWakeDistanceMeters,
   formatGraceShort,
   formatRoiSummary,
-  formatAdvancedSummary,
+  formatAdvancedSummary as formatPresenceAdvancedSummary,
   type BrightnessComfortPresetKey,
   type RoiConePresetKey,
 } from '../utils/presence-presets'
@@ -363,7 +363,7 @@ const activeBrightnessComfortPreset = computed(() =>
 const activeRoiPreset = computed(() => matchRoiPreset(presenceSettings.value))
 
 const advancedTimingSummary = computed(() =>
-  formatAdvancedSummary(presenceSettings.value)
+  formatPresenceAdvancedSummary(presenceSettings.value)
 )
 
 const roiSummary = computed(() => formatRoiSummary(presenceSettings.value))

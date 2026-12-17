@@ -17,7 +17,7 @@ The frontend SHALL listen for global USB HID keyboard/rotary-encoder `keydown` a
 - **WHEN** the user holds Button 2 (Blinds Up) or Button 3 (Blinds Down) for at least `400 ms`
 - **THEN** the frontend dispatches `POST /api/devices/blinds-all` with `{ "blindAction": "up" | "down" }` immediately at `400 ms` while held, displays the Moving UP/DOWN toast, and does not emit an extra step on subsequent `keyup`
 
-#### Scenario: Group Light Configuration Mode with Button 2 and Rotary Knob
+#### Scenario: Smart light scene memory toggle with Button 6
 - **WHEN** the user presses Button 6 (Smart Light Scene Memory) while at least one room light (`ceiling-light`, `desk-light`, or `room-leds`) is currently ON
 - **THEN** the frontend snapshots and persists the current `on`, `brightness`, and `rgb` state of all three room lights, dispatches commands to switch all active room lights OFF, and displays the center-screen OSD notification indicating the scene was saved and all lights were switched OFF
 - **WHEN** the user presses Button 6 while all room lights (`ceiling-light`, `desk-light`, and `room-leds`) are currently OFF and a saved light scene snapshot exists
@@ -77,16 +77,16 @@ The frontend SHALL provide default key bindings for the 6 buttons, rotary knob c
 - **WHEN** the user selects an OSD hardware action (including Button 1–6, Knob Click, Knob CW, or Knob CCW) in Settings and presses a physical button or turns/clicks the knob on the USB keypad
 - **THEN** the frontend captures `KeyboardEvent.code`, persists the updated keymap in `localStorage`, and uses it for subsequent hardware OSD triggers
 
-#### Scenario: Reorder the 4 rotary knob configuration slots in Settings
+#### Scenario: Reorder the 3 light rotary knob configuration slots in Settings
 - **WHEN** the user reorders the 3 light knob configuration slots (`Desk Light Brightness`, `LED Strip RGB Color`, `LED Strip Brightness`) in Settings (or loads a legacy 4-slot array containing `blind_angle`)
 - **THEN** the frontend normalizes and persists the 3-slot light order in `localStorage` and uses that sequence when cycling slots via `knob_press` and rendering the vertical side progress rail
 
 ### Requirement: 2.5D SVG Window Blind Slat and KNX Daylight Simulation
 The frontend SHALL render a clean, decluttered, WebGL-free flat SVG side cross-section window scene in `blind_angle` mode styled with SmartHub Light and Dark theme CSS variables (`--blind-vp-*` in `theme.css`), depicting the outdoor sky (`OUTSIDE`) with the sun/moon weather icon and compact sun elevation readout (`°`), a framed window cross-section with 6 compositor-only CSS-rotated Venetian blind louver blades rotating cleanly from `0°` (open) to `90°` (closed), dual-layer real-vs-target feedback (solid blades & blue bar synced strictly to `0/1/71`, dashed ghost blades & amber pin for tapped targets with smooth compositor-only reconcile), live interior room lighting reflecting `ceiling-light`, `desk-light`, and `room-leds` (`ROOM`), and directional sunlight or moonlight rays driven by KNX weather telemetry without cluttered bottom telemetry pills (`Lights ON/OFF`, outdoor/indoor lux badges). The scene SHALL freeze reactive updates when the OSD is hidden so it runs smoothly on Raspberry Pi 2B Chromium (without WebGL) and maintains clear visual contrast in both Light and Dark themes and in both bright daylight and zero-lux nighttime conditions.
 
-#### Scenario: Real-time 2.5D slat tilt and light transmission on rotary knob turn
+#### Scenario: Real-time 2.5D slat tilt and light transmission on blind step
 - **WHEN** the OSD is in `blind_angle` mode on either desktop or Raspberry Pi 2B kiosk and the user short-presses Button 2/3 or bus feedback updates `slatAngle`
-- **THEN** the SVG side cross-section louver blades smoothly rotate (`0°–90°`) without requiring WebGL, dynamically narrowing or widening the transmitted light rays and updating the simulated interior illumination and telemetry badges
+- **THEN** the SVG side cross-section louver blades smoothly rotate (`0°–90°`) without requiring WebGL, dynamically narrowing or widening the transmitted light rays and updating the simulated interior illumination
 
 #### Scenario: Sun angle, sky palette, rain, and night legibility driven by KNX weather station telemetry
 - **WHEN** the OSD renders the side cross-section blind simulation with live KNX environment telemetry (`sunElevation`, `sunAzimuth`, `luxWest`, `luxSouth`, `raining`) and live room lights (`ceiling-light`, `desk-light`, `room-leds`)

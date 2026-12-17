@@ -35,11 +35,11 @@ When a routine's start address or destination address is geocoded or configured,
 - **THEN** `CarWidget` does not issue any new geocoding or car route requests
 
 ### Requirement: Car-mode routine auto-configuration
-When a user executes Auto-Configure on a routine configured with `transportMode === 'car'`, the system SHALL geocode missing start and destination coordinates, query `/api/car/route` with the target arrival time, and automatically calculate and set the routine's `startTime` (departure time minus a commute buffer), `endTime` (target arrival time), and suggested pre-commute wake-up alarms.
+When a user executes Auto-Configure on a routine configured with `transportMode === 'car'`, the system SHALL geocode missing start and destination coordinates, query `/api/car/route` with the target arrival time, and automatically calculate and set the routine's `startTime` (departure time minus 60 minutes), `endTime` (target arrival time plus 30 minutes), and a pre-commute wake-up alarm (departure time minus 45 minutes).
 
 #### Scenario: User auto-configures a car routine
 - **WHEN** the user clicks "Auto-Configure" on a routine with transport mode "Car", a valid start address, destination address, and arrival time of 08:30
-- **THEN** the system resolves coordinates, calculates car commute duration, sets the routine `startTime` to the required departure time, and configures linked morning alarms
+- **THEN** the system resolves coordinates, calculates car commute duration, sets the routine `startTime` to 60 minutes before departure, `endTime` to 30 minutes after arrival, and configures a linked alarm 45 minutes before departure
 
 ### Requirement: Commit-based address input updates
 `AddressAutocomplete` SHALL fetch autocomplete suggestions while typing (debounced) but SHALL only commit the updated address value to its bound routine model when the user selects a suggestion or blurs/commits the input field.

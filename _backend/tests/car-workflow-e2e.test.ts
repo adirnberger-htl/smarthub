@@ -41,7 +41,7 @@ test('End-to-End Car Commute Routing Workflow', async () => {
   // 4. Express router integration
   const layer = carRouter.stack.find((l: any) => l.route?.path === '/api/car/route');
   assert.ok(layer, 'Route layer exists');
-  const handler = layer.route.stack[0].handle;
+  const handler = layer.route.stack[layer.route.stack.length - 1].handle;
 
   let statusCode = 200;
   let responseData: any = null;
