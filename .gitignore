@@ -294,3 +294,10 @@ data/OEBB-gtfs
 data/OEBB-gtfs.zip
 data/smarthub.sqlite*
 data/csa-graph-cache.*
+
+# Local private notes, hardware/lab setup & credentials
+private/
+
+# Python bytecode
+__pycache__/
+*.pyc

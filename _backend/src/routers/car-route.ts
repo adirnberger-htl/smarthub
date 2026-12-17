@@ -1,11 +1,12 @@
 import { Router, Request, Response } from 'express';
+import { requireAuth } from '../middleware/auth.js';
 import { parseCoordinatePair, validateTimeFormat } from '../utils/validation.js';
 import { calculateCarRoute } from '../repo/car-router.js';
 
 const router = Router();
 
 // GET /api/car/route?lat_a=48.29&lon_a=14.29&lat_b=48.33&lon_b=14.32&arrival_time=08:30:00
-router.get('/api/car/route', async (req: Request, res: Response) => {
+router.get('/api/car/route', requireAuth, async (req: Request, res: Response) => {
   try {
     const { lat_a, lon_a, lat_b, lon_b, departure_time, arrival_time } = req.query;
 

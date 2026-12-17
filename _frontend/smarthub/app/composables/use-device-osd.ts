@@ -6,14 +6,20 @@ import {
   type DeviceCommandDTO,
   type KnxEnvironmentDTO,
 } from './use-smarthub-api'
+import {
+  computeBlindStepCount,
+  computeExtremeFinishNudge,
+  createBlindButtonController,
+  DEFAULT_LIGHT_KNOB_SLOTS,
+  normalizeKnobSlotOrder,
+  type BlindButtonController,
+  type LightKnobSlot,
+} from '../utils/blind-button-controller'
 
-export type OsdKnobSlot =
-  | 'blind_angle'
-  | 'desk_brightness'
-  | 'led_rgb'
-  | 'led_brightness'
+export type OsdKnobSlot = LightKnobSlot
+export type OsdDisplaySlot = LightKnobSlot | 'blind_angle'
 
-export type OsdMode = 'IDLE' | 'TOAST' | OsdKnobSlot
+export type OsdMode = 'IDLE' | 'TOAST' | OsdDisplaySlot
 
 export type OsdHardwareAction =
   | 'btn1_main_light'
@@ -51,17 +57,12 @@ export const DEFAULT_OSD_KEYMAP: OsdKeymap = {
   knob_ccw: 'ArrowLeft',
 }
 
-export const DEFAULT_KNOB_SLOT_ORDER: OsdKnobSlot[] = [
-  'blind_angle',
-  'desk_brightness',
-  'led_rgb',
-  'led_brightness',
-]
+export const DEFAULT_KNOB_SLOT_ORDER: OsdKnobSlot[] = [...DEFAULT_LIGHT_KNOB_SLOTS]
 
 export const KNOB_SLOT_METADATA: Record<
-  OsdKnobSlot,
+  OsdDisplaySlot,
   {
-    slot: OsdKnobSlot
+    slot: OsdDisplaySlot
     shortLabel: string
     label: string
     description: string
@@ -72,8 +73,8 @@ export const KNOB_SLOT_METADATA: Record<
   blind_angle: {
     slot: 'blind_angle',
     shortLabel: 'TILT',
-    label: 'Blind Slat Angle (3D)',
-    description: 'Tilt 3D Venetian blind slats (0°–90°) with live KNX sunlight preview',
+    label: 'Blind Slat Angle',
+    description: 'Live side cross-section updated by Buttons 2 & 3 (short press = 1 step / stop)',
     icon: 'fa-solid fa-bars-staggered',
     deviceId: 'blinds-all',
   },
@@ -117,14 +118,14 @@ export const OSD_ACTION_METADATA: Array<{
   },
   {
     action: 'btn2_blinds_up',
-    label: 'Button 2 — Blinds Up',
-    description: 'Move all KZ West window blinds UP (turn knob while visible to jump to 3D Tilt)',
+    label: 'Button 2 — Blinds Up / Step Up',
+    description: 'Short press: 1 slat step UP (or stop moving blinds) • Hold 0.4s: Move all blinds UP',
     icon: 'fa-solid fa-angles-up',
   },
   {
     action: 'btn3_blinds_down',
-    label: 'Button 3 — Blinds Down',
-    description: 'Move all KZ West window blinds DOWN (turn knob while visible to jump to 3D Tilt)',
+    label: 'Button 3 — Blinds Down / Step Down',
+    description: 'Short press: 1 slat step DOWN (or stop moving blinds) • Hold 0.4s: Move all blinds DOWN',
     icon: 'fa-solid fa-angles-down',
   },
   {
@@ -147,20 +148,20 @@ export const OSD_ACTION_METADATA: Array<{
   },
   {
     action: 'knob_press',
-    label: 'Rotary Knob — Click (Cycle Configs)',
-    description: 'Press 1–4 times to step through the 4 ordered knob config slots; 5th press closes HUD',
+    label: 'Rotary Knob — Click (Cycle Lights)',
+    description: 'Press 1–3 times to step through the 3 ordered light slots; 4th press closes HUD',
     icon: 'fa-solid fa-circle-dot',
   },
   {
     action: 'knob_cw',
     label: 'Rotary Knob — Clockwise (+)',
-    description: 'Increase active slot parameter (3D blind tilt, desk brightness, LED hue, or LED brightness)',
+    description: 'Increase active light slot parameter (desk brightness, LED hue, or LED brightness)',
     icon: 'fa-solid fa-rotate-right',
   },
   {
     action: 'knob_ccw',
     label: 'Rotary Knob — Counter-Clockwise (−)',
-    description: 'Decrease active slot parameter (3D blind tilt, desk brightness, LED hue, or LED brightness)',
+    description: 'Decrease active light slot parameter (desk brightness, LED hue, or LED brightness)',
     icon: 'fa-solid fa-rotate-left',
   },
 ]
@@ -264,6 +265,9 @@ interface OsdState {
   ledBrightness: number
   deskBrightness: number
   blindAngle: number
+  blindTargetAngle: number
+  blindSyncPulse: number
+  blindPressDir: 'up' | 'down' | null
   timerRevision: number
   isCountingDown: boolean
   isStandalone: boolean
@@ -279,13 +283,31 @@ let eventSource: EventSource | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
 let listenerAttached = false
 
-const knobDebounceState = new Map<
+let blindButtonController: BlindButtonController | null = null
+let blindReconcileTimer: ReturnType<typeof setTimeout> | null = null
+let blindAwaitingReconcile = false
+let blindExtremeRetries = 0
+let blindExtremeNudgeInFlight = false
+// Set by destroyDeviceOsd so late async callbacks (nudge .finally, POST replies) stay inert until re-init
+let osdDestroyed = false
+const BLIND_RECONCILE_AFTER_SSE_MS = 750
+const BLIND_RECONCILE_FALLBACK_MS = 1400
+
+const KNOB_THROTTLE_MS = 120
+const knobThrottleState = new Map<
   string,
   {
     timer: ReturnType<typeof setTimeout> | null
-    pendingCmd: DeviceCommandDTO
+    lastSentAt: number
+    pendingCmd: DeviceCommandDTO | null
   }
 >()
+const lastLightDispatchAt = new Map<string, number>()
+const LIGHT_SETTLE_GUARD_MS = 650
+
+const pendingSseDevices = new Map<string, SmartDeviceDTO>()
+let pendingSseEnv: KnxEnvironmentDTO | null = null
+let sseFlushRafId: number | null = null
 
 export function useDeviceOsd() {
   const api = useSmarthubApi()
@@ -382,6 +404,9 @@ export function useDeviceOsd() {
     ledBrightness: 100,
     deskBrightness: 75,
     blindAngle: 0,
+    blindTargetAngle: 0,
+    blindSyncPulse: 0,
+    blindPressDir: null,
     timerRevision: 0,
     isCountingDown: false,
     isStandalone: false,
@@ -411,13 +436,7 @@ export function useDeviceOsd() {
       const rawSlots = localStorage.getItem(OSD_SLOT_ORDER_STORAGE_KEY)
       if (rawSlots) {
         const parsedSlots = JSON.parse(rawSlots)
-        if (
-          Array.isArray(parsedSlots) &&
-          parsedSlots.length === DEFAULT_KNOB_SLOT_ORDER.length &&
-          DEFAULT_KNOB_SLOT_ORDER.every((s) => parsedSlots.includes(s))
-        ) {
-          state.value.slotOrder = parsedSlots as OsdKnobSlot[]
-        }
+        state.value.slotOrder = normalizeKnobSlotOrder(parsedSlots)
       }
 
       const rawScene = localStorage.getItem(OSD_LIGHT_SCENE_STORAGE_KEY)
@@ -505,35 +524,106 @@ export function useDeviceOsd() {
   }
 
   function applySingleDeviceState(dev: SmartDeviceDTO) {
-    state.value.devices[dev.id] = dev
+    if (osdDestroyed) return
+    const throttleEntry = knobThrottleState.get(dev.id)
+    const lightSettling =
+      Boolean(throttleEntry?.pendingCmd || throttleEntry?.timer) ||
+      Date.now() - (lastLightDispatchAt.get(dev.id) ?? 0) < LIGHT_SETTLE_GUARD_MS
+
+    const existing = state.value.devices[dev.id]
+    if (lightSettling && existing && (dev.id === 'room-leds' || dev.id === 'desk-light')) {
+      // Out-of-order replies during rapid knob turns must not clobber optimistic light values
+      const optimistic: Partial<SmartDeviceDTO['state']> = {}
+      if (existing.state.on !== undefined) optimistic.on = existing.state.on
+      if (existing.state.brightness !== undefined) optimistic.brightness = existing.state.brightness
+      if (existing.state.rgb !== undefined) optimistic.rgb = existing.state.rgb
+      state.value.devices[dev.id] = { ...dev, state: { ...dev.state, ...optimistic } }
+    } else {
+      state.value.devices[dev.id] = dev
+    }
+
     if (dev.id === 'room-leds') {
-      if (dev.state.rgb) {
-        state.value.ledHex = dev.state.rgb
-        state.value.ledHue = hexToHue(dev.state.rgb)
-      }
-      if (dev.state.brightness !== undefined) {
-        state.value.ledBrightness = dev.state.brightness
+      if (!lightSettling) {
+        if (dev.state.rgb) {
+          state.value.ledHex = dev.state.rgb
+          state.value.ledHue = hexToHue(dev.state.rgb)
+        }
+        if (dev.state.brightness !== undefined) {
+          state.value.ledBrightness = dev.state.brightness
+        }
       }
     } else if (dev.id === 'desk-light') {
-      if (dev.state.brightness !== undefined) {
+      if (!lightSettling && dev.state.brightness !== undefined) {
         state.value.deskBrightness = dev.state.brightness
       }
-    } else if (dev.id === 'blinds-all' || dev.id === 'blind-west') {
+    } else if (dev.id === 'blinds-all') {
       if (dev.state.slatAngle !== undefined) {
-        state.value.blindAngle = dev.state.slatAngle
+        const realAngle = dev.state.slatAngle
+        state.value.blindAngle = realAngle
+        if (blindButtonController?.isBusy() || blindExtremeNudgeInFlight) {
+          // Keep target pin steady while leading, queued, or extreme-finish pulses are still running
+          return
+        }
+        if (!blindAwaitingReconcile) {
+          state.value.blindTargetAngle = realAngle
+        } else {
+          // Debounce reconcile on every incoming 0/1/71 update so the transition plays only after movement stops
+          scheduleBlindTargetReconcile(BLIND_RECONCILE_AFTER_SSE_MS)
+        }
       }
     }
   }
 
-  function applyEnvironmentState(env: KnxEnvironmentDTO) {
-    if (!env || typeof env !== 'object') return
-    state.value.environment = {
-      ...state.value.environment,
-      ...env,
+  function clearBlindReconcileTimer() {
+    if (blindReconcileTimer) {
+      clearTimeout(blindReconcileTimer)
+      blindReconcileTimer = null
     }
   }
 
-  function resetAutoHideTimer(idleWaitMs = 650, countdownMs = 2400) {
+  function scheduleBlindTargetReconcile(delayMs: number) {
+    clearBlindReconcileTimer()
+    blindReconcileTimer = setTimeout(() => {
+      blindReconcileTimer = null
+      if (blindButtonController?.isBusy() || blindExtremeNudgeInFlight) {
+        return
+      }
+      // Guarantee reaching 0° or 90° when user targeted an extreme and backlash left a small gap
+      const extremeNudge = computeExtremeFinishNudge(
+        state.value.blindTargetAngle,
+        state.value.blindAngle,
+        blindExtremeRetries
+      )
+      if (extremeNudge) {
+        blindExtremeRetries += 1
+        blindExtremeNudgeInFlight = true
+        const blindAction = extremeNudge.direction === 'up' ? 'stepUp' : 'stepDown'
+        api
+          .sendDeviceCommand('blinds-all', { blindAction, steps: extremeNudge.steps })
+          .catch(() => {})
+          .finally(() => {
+            blindExtremeNudgeInFlight = false
+            if (osdDestroyed) return
+            if (blindAwaitingReconcile && !blindButtonController?.isBusy()) {
+              scheduleBlindTargetReconcile(BLIND_RECONCILE_FALLBACK_MS)
+            }
+          })
+        return
+      }
+
+      blindAwaitingReconcile = false
+      blindExtremeRetries = 0
+      if (state.value.blindTargetAngle !== state.value.blindAngle) {
+        state.value.blindTargetAngle = state.value.blindAngle
+        state.value.blindSyncPulse += 1
+      }
+      if (state.value.visible && state.value.mode === 'blind_angle') {
+        resetAutoHideTimer(1000, 2000)
+      }
+    }, delayMs)
+  }
+
+  function pauseAutoHideTimer() {
     if (hideTimer) {
       clearTimeout(hideTimer)
       hideTimer = null
@@ -542,9 +632,91 @@ export function useDeviceOsd() {
       clearTimeout(idleDebounceTimer)
       idleDebounceTimer = null
     }
-
-    state.value.visible = true
     state.value.isCountingDown = false
+  }
+
+  function getBlindButtonController(): BlindButtonController {
+    if (!blindButtonController) {
+      blindButtonController = createBlindButtonController({
+        onPressStart: (direction) => {
+          state.value.blindPressDir = direction
+        },
+        onPressEnd: () => {
+          state.value.blindPressDir = null
+        },
+        onTapPreview: (direction) => {
+          previewBlindStep(direction)
+        },
+        onShortPress: (direction, steps) => {
+          flushPendingKnobCommands()
+          return dispatchBlindSteps(direction, steps)
+        },
+        onQueueSettled: () => {
+          if (blindAwaitingReconcile) {
+            scheduleBlindTargetReconcile(BLIND_RECONCILE_FALLBACK_MS)
+          }
+        },
+        onLongPress: (direction) => {
+          flushPendingKnobCommands()
+          executeBlindMove(direction)
+        },
+      })
+    }
+    return blindButtonController
+  }
+
+  function applyEnvironmentState(env: KnxEnvironmentDTO) {
+    if (!env || typeof env !== 'object') return
+    const cur = state.value.environment
+    if (
+      cur.sunElevation === env.sunElevation &&
+      cur.sunAzimuth === env.sunAzimuth &&
+      cur.luxWest === env.luxWest &&
+      cur.luxSouth === env.luxSouth &&
+      cur.luxMax === env.luxMax &&
+      cur.outdoorTemp === env.outdoorTemp &&
+      cur.raining === env.raining &&
+      cur.solarRadiation === env.solarRadiation &&
+      cur.source === env.source
+    ) {
+      return
+    }
+    state.value.environment = {
+      ...cur,
+      ...env,
+    }
+  }
+
+  function scheduleSseFlush() {
+    if (sseFlushRafId !== null) return
+    if (typeof requestAnimationFrame === 'undefined') {
+      flushPendingSseUpdates()
+      return
+    }
+    sseFlushRafId = requestAnimationFrame(() => {
+      sseFlushRafId = null
+      flushPendingSseUpdates()
+    })
+  }
+
+  function flushPendingSseUpdates() {
+    if (pendingSseDevices.size > 0) {
+      const devicesToApply = Array.from(pendingSseDevices.values())
+      pendingSseDevices.clear()
+      for (const dev of devicesToApply) {
+        applySingleDeviceState(dev)
+      }
+    }
+    if (pendingSseEnv) {
+      const env = pendingSseEnv
+      pendingSseEnv = null
+      applyEnvironmentState(env)
+    }
+  }
+
+  function resetAutoHideTimer(idleWaitMs = 1300, countdownMs = 2400) {
+    pauseAutoHideTimer()
+    state.value.visible = true
 
     // Smooth idle countdown: bar stays full while actively clicking/turning.
     // Countdown only begins after user ceases input for `idleWaitMs`.
@@ -564,27 +736,27 @@ export function useDeviceOsd() {
   }
 
   function flushPendingKnobCommands() {
-    if (knobDebounceState.size === 0) return
-    const entries = Array.from(knobDebounceState.entries())
-    knobDebounceState.clear()
-    for (const [id, entry] of entries) {
+    blindButtonController?.flushBufferedSteps()
+    if (knobThrottleState.size === 0) return
+    const now = Date.now()
+    for (const [id, entry] of knobThrottleState.entries()) {
       if (entry.timer) {
         clearTimeout(entry.timer)
+        entry.timer = null
       }
-      api.sendDeviceCommand(id, entry.pendingCmd).then(applySingleDeviceState).catch(() => {})
+      if (entry.pendingCmd) {
+        const cmd = entry.pendingCmd
+        entry.pendingCmd = null
+        entry.lastSentAt = now
+        lastLightDispatchAt.set(id, now)
+        api.sendDeviceCommand(id, cmd).then(applySingleDeviceState).catch(() => {})
+      }
     }
   }
 
   function hideOsdImmediately() {
     flushPendingKnobCommands()
-    if (hideTimer) {
-      clearTimeout(hideTimer)
-      hideTimer = null
-    }
-    if (idleDebounceTimer) {
-      clearTimeout(idleDebounceTimer)
-      idleDebounceTimer = null
-    }
+    pauseAutoHideTimer()
     state.value.visible = false
     state.value.mode = 'IDLE'
     state.value.activeDeviceId = null
@@ -593,28 +765,48 @@ export function useDeviceOsd() {
     state.value.standaloneStep = 0
   }
 
-  function dispatchKnobCommandDebounced(id: string, cmd: DeviceCommandDTO, debounceMs = 700) {
-    const existing = knobDebounceState.get(id)
-    if (existing?.timer) {
-      clearTimeout(existing.timer)
+  function dispatchKnobCommandThrottled(id: string, cmd: DeviceCommandDTO, throttleMs = KNOB_THROTTLE_MS) {
+    const now = Date.now()
+    let entry = knobThrottleState.get(id)
+    if (!entry) {
+      entry = { timer: null, lastSentAt: 0, pendingCmd: null }
+      knobThrottleState.set(id, entry)
     }
 
-    const mergedCmd: DeviceCommandDTO = {
-      ...(existing?.pendingCmd ?? {}),
+    entry.pendingCmd = {
+      ...(entry.pendingCmd ?? {}),
       ...cmd,
     }
 
-    const timer = setTimeout(() => {
-      const current = knobDebounceState.get(id)
-      if (!current) return
-      knobDebounceState.delete(id)
-      api.sendDeviceCommand(id, current.pendingCmd).then(applySingleDeviceState).catch(() => {})
-    }, debounceMs)
+    const elapsed = now - entry.lastSentAt
+    if (elapsed >= throttleMs) {
+      if (entry.timer) {
+        clearTimeout(entry.timer)
+        entry.timer = null
+      }
+      const toSend = entry.pendingCmd
+      entry.pendingCmd = null
+      entry.lastSentAt = now
+      lastLightDispatchAt.set(id, now)
+      api.sendDeviceCommand(id, toSend).then(applySingleDeviceState).catch(() => {})
+      return
+    }
 
-    knobDebounceState.set(id, {
-      timer,
-      pendingCmd: mergedCmd,
-    })
+    if (!entry.timer) {
+      const waitMs = Math.max(16, throttleMs - elapsed)
+      entry.timer = setTimeout(() => {
+        const current = knobThrottleState.get(id)
+        if (!current) return
+        current.timer = null
+        if (!current.pendingCmd) return
+        const toSend = current.pendingCmd
+        current.pendingCmd = null
+        const sentAt = Date.now()
+        current.lastSentAt = sentAt
+        lastLightDispatchAt.set(id, sentAt)
+        api.sendDeviceCommand(id, toSend).then(applySingleDeviceState).catch(() => {})
+      }, waitMs)
+    }
   }
 
   function enterSlotByIndex(slotIdx: number) {
@@ -632,13 +824,13 @@ export function useDeviceOsd() {
     resetAutoHideTimer()
   }
 
-  function enterStandaloneSlot(slot: OsdKnobSlot) {
+  function enterStandaloneSlot(slot: OsdDisplaySlot) {
     flushPendingKnobCommands()
     state.value.isStandalone = true
     state.value.standaloneStep = 0
     state.value.mode = slot
     state.value.activeDeviceId = KNOB_SLOT_METADATA[slot].deviceId
-    const idx = state.value.slotOrder.indexOf(slot)
+    const idx = state.value.slotOrder.indexOf(slot as OsdKnobSlot)
     state.value.activeSlotIndex = idx >= 0 ? idx : 0
     resetAutoHideTimer()
   }
@@ -664,20 +856,70 @@ export function useDeviceOsd() {
     api.sendDeviceCommand(deviceId, { on: nextOn }).then(applySingleDeviceState).catch(() => {})
   }
 
-  function executeBlindMove(direction: 'up' | 'down') {
+  function previewBlindStep(direction: 'up' | 'down') {
+    const blindAction = direction === 'up' ? 'stepUp' : 'stepDown'
     const dev = state.value.devices['blinds-all']
-    if (dev) dev.state.lastAction = direction
+    const baseTarget = blindAwaitingReconcile
+      ? state.value.blindTargetAngle
+      : state.value.blindAngle
+    const nextTarget = Math.max(
+      0,
+      Math.min(100, baseTarget + (direction === 'down' ? 10 : -10))
+    )
+    clearBlindReconcileTimer()
+    blindAwaitingReconcile = true
+    blindExtremeRetries = 0
+    state.value.blindTargetAngle = nextTarget
+    if (dev) {
+      dev.state.lastAction = blindAction
+    }
+    state.value.isStandalone = true
+    state.value.standaloneStep = 0
+    state.value.mode = 'blind_angle'
+    state.value.activeDeviceId = 'blinds-all'
+    // Keep OSD calmly open with no countdown bar while blind step queue is active
+    pauseAutoHideTimer()
+    state.value.visible = true
+  }
+
+  function dispatchBlindSteps(direction: 'up' | 'down', steps: number): Promise<void> {
+    const blindAction = direction === 'up' ? 'stepUp' : 'stepDown'
+    const boostedSteps = computeBlindStepCount(
+      direction,
+      steps,
+      state.value.blindTargetAngle,
+      state.value.blindAngle
+    )
+    clearBlindReconcileTimer()
+    blindAwaitingReconcile = true
+    pauseAutoHideTimer()
+    state.value.visible = true
+    return api
+      .sendDeviceCommand('blinds-all', { blindAction, steps: boostedSteps })
+      .then(() => {})
+      .catch(() => {})
+  }
+
+  function executeBlindMove(direction: 'up' | 'down') {
+    clearBlindReconcileTimer()
+    blindAwaitingReconcile = false
+    blindExtremeRetries = 0
+    state.value.blindTargetAngle = state.value.blindAngle
+    const dev = state.value.devices['blinds-all']
+    if (dev) {
+      dev.state.lastAction = direction
+    }
     state.value.isStandalone = false
     state.value.standaloneStep = 0
     state.value.mode = 'TOAST'
     state.value.toastKind = 'device'
     state.value.sceneChips = []
     state.value.activeDeviceId = 'blinds-all'
-    state.value.toastTitle = 'Alle Jalousien KZ West'
+    state.value.toastTitle = 'Blinds'
     state.value.toastSubtitle = direction === 'up' ? 'Moving UP ▲' : 'Moving DOWN ▼'
     state.value.toastIcon =
       direction === 'up' ? 'fa-solid fa-angles-up' : 'fa-solid fa-angles-down'
-    resetAutoHideTimer()
+    resetAutoHideTimer(900, 1800)
     api
       .sendDeviceCommand('blinds-all', { blindAction: direction })
       .then(applySingleDeviceState)
@@ -755,10 +997,10 @@ export function useDeviceOsd() {
       state.value.mode = 'TOAST'
       state.value.toastKind = 'scene_saved'
       state.value.activeDeviceId = null
-      state.value.toastTitle = 'All Room Lights — Saved & OFF'
-      state.value.toastSubtitle = 'Saved & Switched OFF'
+      state.value.toastTitle = 'All Lights'
+      state.value.toastSubtitle = 'Saved & OFF'
       state.value.toastIcon = 'fa-solid fa-moon'
-      resetAutoHideTimer()
+      resetAutoHideTimer(900, 1800)
       return
     }
 
@@ -840,26 +1082,13 @@ export function useDeviceOsd() {
     state.value.mode = 'TOAST'
     state.value.toastKind = 'scene_restored'
     state.value.activeDeviceId = null
-    state.value.toastTitle = 'All Room Lights — Scene Restored'
-    state.value.toastSubtitle = 'Scene Restored'
+    state.value.toastTitle = 'All Lights'
+    state.value.toastSubtitle = 'Restored'
     state.value.toastIcon = 'fa-solid fa-sun'
-    resetAutoHideTimer()
+    resetAutoHideTimer(900, 1800)
   }
 
   function applySlotKnobTurn(slot: OsdKnobSlot, dir: 1 | -1) {
-    if (slot === 'blind_angle') {
-      const nextAngle = Math.max(0, Math.min(100, state.value.blindAngle + dir * 5))
-      state.value.blindAngle = nextAngle
-      const dev = state.value.devices['blinds-all']
-      if (dev) {
-        dev.state.slatAngle = nextAngle
-        dev.state.lastAction = dir > 0 ? 'stepDown' : 'stepUp'
-      }
-      resetAutoHideTimer()
-      dispatchKnobCommandDebounced('blinds-all', { slatAngle: nextAngle })
-      return
-    }
-
     if (slot === 'desk_brightness') {
       const nextBrightness = Math.max(0, Math.min(100, state.value.deskBrightness + dir * 5))
       state.value.deskBrightness = nextBrightness
@@ -868,8 +1097,8 @@ export function useDeviceOsd() {
         dev.state.brightness = nextBrightness
         dev.state.on = nextBrightness > 0
       }
-      resetAutoHideTimer()
-      dispatchKnobCommandDebounced('desk-light', { brightness: nextBrightness })
+      resetAutoHideTimer(1000, 2000)
+      dispatchKnobCommandThrottled('desk-light', { brightness: nextBrightness })
       return
     }
 
@@ -883,8 +1112,8 @@ export function useDeviceOsd() {
         dev.state.on = true
         dev.state.rgb = nextHex
       }
-      resetAutoHideTimer()
-      dispatchKnobCommandDebounced('room-leds', { rgb: nextHex })
+      resetAutoHideTimer(1000, 2000)
+      dispatchKnobCommandThrottled('room-leds', { rgb: nextHex })
       return
     }
 
@@ -896,8 +1125,8 @@ export function useDeviceOsd() {
         dev.state.brightness = nextBrightness
         dev.state.on = nextBrightness > 0
       }
-      resetAutoHideTimer()
-      dispatchKnobCommandDebounced('room-leds', { brightness: nextBrightness })
+      resetAutoHideTimer(1000, 2000)
+      dispatchKnobCommandThrottled('room-leds', { brightness: nextBrightness })
     }
   }
 
@@ -907,7 +1136,7 @@ export function useDeviceOsd() {
     }
 
     if (action === 'btn1_main_light') {
-      executeLightToggle('ceiling-light', 'Deckenlicht KZ West', 'fa-solid fa-lightbulb')
+      executeLightToggle('ceiling-light', 'Main Light', 'fa-solid fa-lightbulb')
       return
     }
 
@@ -922,12 +1151,12 @@ export function useDeviceOsd() {
     }
 
     if (action === 'btn4_desk_light') {
-      executeLightToggle('desk-light', 'Schreibtischlicht Arthur', 'fa-solid fa-lamp')
+      executeLightToggle('desk-light', 'Desk Light', 'fa-solid fa-lamp')
       return
     }
 
     if (action === 'btn5_led_strips') {
-      executeLightToggle('room-leds', 'LED Strip KZ West', 'fa-solid fa-wand-magic-sparkles')
+      executeLightToggle('room-leds', 'LED Strip', 'fa-solid fa-wand-magic-sparkles')
       return
     }
 
@@ -985,12 +1214,18 @@ export function useDeviceOsd() {
     if (action === 'knob_cw' || action === 'knob_ccw') {
       const dir = action === 'knob_cw' ? 1 : -1
 
+      // Blinds are controlled exclusively via Buttons 2 & 3 (short/long press); ignore knob turns while blind view is open
+      if (state.value.visible && state.value.mode === 'blind_angle') {
+        return
+      }
+
       // Context jump when turning the knob while a device TOAST is visible
       if (state.value.visible && state.value.mode === 'TOAST') {
         const activeId = state.value.activeDeviceId
         const dev = activeId ? state.value.devices[activeId] : null
-        if (dev?.id === 'blinds-all') {
-          enterStandaloneSlot('blind_angle')
+        if (dev?.id === 'blinds-all' || dev?.id === 'ceiling-light') {
+          // Blinds use Buttons 2/3; ceiling light has no dimmer — keep toast as-is
+          return
         } else if (dev?.id === 'desk-light' && dev.state.on) {
           enterStandaloneSlot('desk_brightness')
         } else if (dev?.id === 'room-leds' && dev.state.on) {
@@ -998,9 +1233,6 @@ export function useDeviceOsd() {
             state.value.slotOrder.find((s) => s === 'led_rgb' || s === 'led_brightness') ??
             'led_rgb'
           enterStandaloneSlot(firstLed)
-        } else if (dev?.id === 'ceiling-light') {
-          // Ceiling light has no dimmer; keep toast as-is without entering slot
-          return
         } else {
           enterSlotByIndex(0)
         }
@@ -1009,9 +1241,11 @@ export function useDeviceOsd() {
       }
 
       const activeSlot: OsdKnobSlot =
-        state.value.mode !== 'IDLE' && state.value.mode !== 'TOAST'
+        state.value.mode !== 'IDLE' &&
+        state.value.mode !== 'TOAST' &&
+        state.value.mode !== 'blind_angle'
           ? (state.value.mode as OsdKnobSlot)
-          : (state.value.slotOrder[state.value.activeSlotIndex] ?? 'blind_angle')
+          : (state.value.slotOrder[state.value.activeSlotIndex] ?? 'desk_brightness')
       applySlotKnobTurn(activeSlot, dir)
     }
   }
@@ -1025,6 +1259,7 @@ export function useDeviceOsd() {
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    if (e.repeat) return
     const target = e.target as HTMLElement | null
     if (
       target &&
@@ -1040,7 +1275,9 @@ export function useDeviceOsd() {
 
     if (state.value.learningAction) {
       e.preventDefault()
-      e.stopPropagation()
+      // Listener is registered in the capture phase on window, so it runs before any
+      // bubble-phase window listeners (e.g. settings.vue Escape-to-go-back); stop them all.
+      e.stopImmediatePropagation()
       if (e.code !== 'Escape') {
         setKeyBinding(state.value.learningAction, e.code)
       }
@@ -1052,7 +1289,41 @@ export function useDeviceOsd() {
     if (!action) return
 
     e.preventDefault()
+    if (action === 'btn2_blinds_up') {
+      getBlindButtonController().handleKeyDown('up')
+      return
+    }
+    if (action === 'btn3_blinds_down') {
+      getBlindButtonController().handleKeyDown('down')
+      return
+    }
     triggerAction(action)
+  }
+
+  function handleKeyUp(e: KeyboardEvent) {
+    if (state.value.learningAction) return
+    const action = resolveActionFromKeyCode(e.code)
+    if (action === 'btn2_blinds_up') {
+      e.preventDefault()
+      getBlindButtonController().handleKeyUp('up')
+    } else if (action === 'btn3_blinds_down') {
+      e.preventDefault()
+      getBlindButtonController().handleKeyUp('down')
+    }
+  }
+
+  function handleWindowBlur() {
+    blindButtonController?.cancelAll()
+    state.value.blindPressDir = null
+    if (blindAwaitingReconcile) {
+      clearBlindReconcileTimer()
+      blindAwaitingReconcile = false
+      blindExtremeRetries = 0
+      state.value.blindTargetAngle = state.value.blindAngle
+      if (state.value.visible && state.value.mode === 'blind_angle') {
+        resetAutoHideTimer(1000, 2000)
+      }
+    }
   }
 
   function connectSse() {
@@ -1081,7 +1352,8 @@ export function useDeviceOsd() {
         try {
           const dev = JSON.parse(evt.data) as SmartDeviceDTO
           if (dev && dev.id) {
-            applySingleDeviceState(dev)
+            pendingSseDevices.set(dev.id, dev)
+            scheduleSseFlush()
           }
         } catch {
           // Ignore malformed JSON
@@ -1092,7 +1364,8 @@ export function useDeviceOsd() {
         try {
           const env = JSON.parse(evt.data) as KnxEnvironmentDTO
           if (env && typeof env.sunElevation === 'number') {
-            applyEnvironmentState(env)
+            pendingSseEnv = env
+            scheduleSseFlush()
           }
         } catch {
           // Ignore malformed JSON
@@ -1130,10 +1403,14 @@ export function useDeviceOsd() {
 
   function initDeviceOsd() {
     if (!import.meta.client) return
+    osdDestroyed = false
     loadPersistedPreferences()
 
     if (!listenerAttached) {
-      window.addEventListener('keydown', handleKeyDown, { passive: false })
+      // Capture phase guarantees this runs before page-level bubble listeners regardless of mount order
+      window.addEventListener('keydown', handleKeyDown, { passive: false, capture: true })
+      window.addEventListener('keyup', handleKeyUp, { passive: false })
+      window.addEventListener('blur', handleWindowBlur)
       listenerAttached = true
     }
 
@@ -1154,9 +1431,19 @@ export function useDeviceOsd() {
 
   function destroyDeviceOsd() {
     flushPendingKnobCommands()
+    osdDestroyed = true
+    clearBlindReconcileTimer()
+    blindAwaitingReconcile = false
+    blindExtremeRetries = 0
+    pendingSseDevices.clear()
+    pendingSseEnv = null
+    blindButtonController?.cancelAll()
+    blindButtonController = null
     if (!import.meta.client) return
     if (listenerAttached) {
-      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keydown', handleKeyDown, { capture: true })
+      window.removeEventListener('keyup', handleKeyUp)
+      window.removeEventListener('blur', handleWindowBlur)
       listenerAttached = false
     }
     if (hideTimer) {
@@ -1174,6 +1461,10 @@ export function useDeviceOsd() {
     if (eventSource) {
       eventSource.close()
       eventSource = null
+    }
+    if (sseFlushRafId !== null) {
+      cancelAnimationFrame(sseFlushRafId)
+      sseFlushRafId = null
     }
   }
 

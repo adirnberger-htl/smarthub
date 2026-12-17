@@ -1,0 +1,22 @@
+# Tasks
+
+## 1. Backend Ambient Brightness Engine & Extended Presence Config
+
+- [x] 1.1 Create `_backend/src/services/ambient-brightness.ts` implementing `computeAmbientBrightness(env, devices, config)` using the calibrated `KZ West` room model (South window `1.00`, West window `0.45`, blind openness `(1 - h/100) + (h/100) * (1 - s/100) * 0.45`, logarithmic `50000 lux` curve with `sunElevation` fallback, `ceiling-light` `0.78`, `desk-light` `0.55 * brightness/100`, `room-leds` `0.10 * brightness/100`, `max + 0.18 * min` blend, and `[minBrightness..maxBrightness]` / `manualBrightness` mapping); verify unit tests covering pitch-black night, each room light, sunny blinds open vs closed, KNX fallback, and manual mode pass via `npx tsx --test tests/dev-status.test.ts` in `_backend`.
+- [x] 1.2 Extend `_backend/src/services/presence-config.ts` with clamped defaults (`wakeFadeEnabled: true`, `wakeFadeDurationMs: 1000` [`0..2500`], `autoBrightnessEnabled: true`, `minBrightness: 8` [`0..80`], `maxBrightness: 92` [`minBrightness..100`], `manualBrightness: 45` [`0..100`]), extend `_backend/src/services/tof-service.ts` and `_backend/src/routers/dev.ts` (`POST /api/dev/tof` accepts optional `currentBrightness` and returns `targetBrightness` + `ambient`; live KNX `device-state` / `environment-state` changes broadcast updated ambient brightness to ToF SSE watchers); verify all backend unit tests in `_backend/tests/dev-status.test.ts` pass.
+
+## 2. Frontend Settings Controls & Dev HUD Ambient Brightness View
+
+- [x] 2.1 Extend `PresenceSettings` in `_frontend/smarthub/app/composables/use-settings.ts` and `AmbientBrightnessDTO` / `TofStateDTO` / `TofPresenceConfigDTO` in `_frontend/smarthub/app/composables/use-smarthub-api.ts`; verify `npx tsc --noEmit` in `_frontend/smarthub` passes with 0 errors.
+- [x] 2.2 Surgically add the compact **Wake Fade & Ambient Brightness** controls (`wakeFadeEnabled`, `wakeFadeDurationMs`, `autoBrightnessEnabled`, `minBrightness`/`maxBrightness` when Auto is on, `manualBrightness` when Auto is off) inside the existing `Presence & Auto-Wake (ToF)` card in `_frontend/smarthub/app/pages/settings.vue` without disturbing unrelated edits; verify `npx tsc --noEmit` and `npm run build` succeed.
+- [x] 2.3 Upgrade the `TOF & DISPLAY` card in `_frontend/smarthub/app/components/dev-status-overlay.vue` to render live `BRIGHTNESS` (`42% (AUTO)` or `42% -> 74% (AUTO)`) and `AMBIENT` (`SUN 0.35 · LIT 0.78`) rows with zero `backdrop-filter` or CSS transitions; verify `npm run build` in `_frontend/smarthub` succeeds.
+
+## 3. Pi DDC/CI Wake Fade & Runtime Brightness Glide
+
+- [x] 3.1 Upgrade `hardware/pi-tof-agent/smarthub-tof-agent.py` with `DdcBrightnessController` (`/dev/i2c-2`, `0x37`, `VCP 0x10` via `smbus2`, fully error-isolated) and pure `BrightnessFader` (dims to `0` before cutting 12V when `wakeFadeEnabled`, clamps `0` at ~1.0s after 12V ON, ramps `0 -> targetBrightness` over `wakeFadeDurationMs` starting at ~2.35s in ~50 ms non-blocking steps, cancels immediately if display turns OFF during aborted `PRE_WAKE`, glides smoothly with `>= 3` hysteresis while awake, and reports `currentBrightness` in telemetry); verify `python3 -m py_compile hardware/pi-tof-agent/smarthub-tof-agent.py`.
+- [x] 3.2 Expand `hardware/pi-tof-agent/test_agent.py` with unit tests for DDC/CI packet checksum/encode/decode, pre-sleep dim, `2.35s`-delayed wake fade progression, `PRE_WAKE` abort cancellation before `2.35s`, `>= 3` hysteresis glide, and I2C error resilience, and update `docs/presence-and-backlight-setup.md`; verify `python3 -m unittest -v hardware/pi-tof-agent/test_agent.py` passes 100%.
+
+## 4. Live Deployment & Hardware Verification
+
+- [x] 4.1 Deploy updated `_backend` and `_frontend` to the SmartHub server and install updated `smarthub-tof-agent.py` on `smarthub` Pi (`sudo systemctl restart smarthub-tof-agent`); verify `GET /api/dev/tof/stream` emits live `currentBrightness`, `targetBrightness`, and `ambient` (`daylightScore`, `artificialScore`, `effectiveLux`).
+- [x] 4.2 Verify live hardware behavior end-to-end: confirm wake from `MANUAL OFF` (4s) -> `AUTO` boots dark at `Brightness=0` and smoothly fades up to `targetBrightness` without jumpscare or OSD bar, confirm changing brightness settings via `PUT /api/settings` glides physical backlight brightness live, restore clean defaults (`autoBrightnessEnabled: true`, `wakeFadeEnabled: true`, `minBrightness: 8`, `maxBrightness: 92`), and leave kiosk display ON at `1920x1080`.

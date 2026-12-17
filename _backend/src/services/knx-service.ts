@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import os from 'os';
 import { KNXClient, KNXClientEvents, dptlib } from 'knxultimate';
 import {
   getKnxDevice,
@@ -22,15 +23,137 @@ interface QueuedCommand {
   reject: (err: unknown) => void;
 }
 
+const IPV4_REGEX = /^\d+\.\d+\.\d+\.\d+$/;
+const PHYSICAL_IFACE_REGEX =
+  /^(en\d+|enp\w+|eno\w+|ens\w+|eth\d+|wlan\d+|wlp\w+|wlx\w+)/i;
+const VIRTUAL_IFACE_REGEX =
+  /(^|\b)(vnic|vmnet|utun|awdl|bridge|br-|vboxnet|docker|veth|virbr|tap|tun|zt|lo|gif|stf|ap|llw)/i;
+const REBIND_ERROR_REGEX =
+  /ENETUNREACH|EADDRNOTAVAIL|ENETDOWN|EHOSTUNREACH|EINVAL|cannot add membership/i;
+
+export function resolveKnxLocalIp(
+  knxInterface?: string,
+  interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces()
+): string | undefined {
+  const trimmed = knxInterface?.trim();
+  if (trimmed && IPV4_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+
+  const candidates: Array<{ name: string; address: string }> = [];
+  for (const [name, list] of Object.entries(interfaces)) {
+    if (!list) continue;
+    for (const info of list) {
+      const isIPv4 =
+        info.family === 'IPv4' || (info.family as unknown) === 4;
+      if (isIPv4 && !info.internal && info.address) {
+        candidates.push({ name, address: info.address });
+        break;
+      }
+    }
+  }
+
+  if (trimmed) {
+    return candidates.find((c) => c.name === trimmed)?.address;
+  }
+
+  if (candidates.length === 0) {
+    return undefined;
+  }
+
+  const scoreCandidate = (name: string, ip: string): number => {
+    let score = 0;
+    if (PHYSICAL_IFACE_REGEX.test(name) || /wi-?fi|ethernet/i.test(name)) {
+      score += 100;
+    }
+    if (
+      ip.startsWith('10.') ||
+      ip.startsWith('192.168.') ||
+      (ip.startsWith('172.') &&
+        (() => {
+          const second = parseInt(ip.split('.')[1] || '0', 10);
+          return second >= 16 && second <= 31;
+        })())
+    ) {
+      score += 40;
+    }
+    if (ip.startsWith('192.168.')) {
+      score += 20;
+    }
+    if (VIRTUAL_IFACE_REGEX.test(name)) {
+      score -= 200;
+    }
+    if (ip.startsWith('169.254.')) {
+      score -= 500;
+    }
+    return score;
+  };
+
+  candidates.sort(
+    (a, b) => scoreCandidate(b.name, b.address) - scoreCandidate(a.name, a.address)
+  );
+  return candidates[0].address;
+}
+
+export function decodeBlindPositionPercent(buf: Buffer): { raw: number; percent: number } {
+  if (buf.length >= 2) {
+    const raw = buf.readUInt16BE(0);
+    const sign = (raw & 0x8000) !== 0;
+    const exp = (raw >> 11) & 0x0f;
+    const mant = sign ? -(~raw & 0x07ff) - 1 : raw & 0x07ff;
+    const val = 0.01 * mant * Math.pow(2, exp);
+    const percent = Math.max(0, Math.min(100, Math.round(val)));
+    return { raw, percent };
+  }
+  if (buf.length === 1) {
+    const raw = buf.readUInt8(0);
+    const percent = Math.max(0, Math.min(100, Math.round((raw / 255) * 100)));
+    return { raw, percent };
+  }
+  return { raw: 0, percent: 0 };
+}
+
+export interface KnxServiceDeps {
+  createClient?: (options: Record<string, unknown>) => any;
+  resolveLocalIp?: (knxInterface?: string) => string | undefined;
+  networkCheckIntervalMs?: number;
+  startupReadIntervalMs?: number;
+  minCommandIntervalMs?: number;
+  stepDelayMs?: number;
+  physAddr?: string;
+}
+
 export class KnxService extends EventEmitter {
-  private client: KNXClient | null = null;
+  private client: any | null = null;
   private enabled = false;
   private connected = false;
+  private boundLocalIp: string | null = null;
+  private needsRebind = false;
+  private reconnecting: Promise<void> | null = null;
+  private networkWatchTimer: NodeJS.Timeout | null = null;
   private commandQueue: QueuedCommand[] = [];
   private processingQueue = false;
   private minCommandIntervalMs = 50;
   private startupReadTimer: NodeJS.Timeout | null = null;
   private lastTelegramTimestamp: string | null = null;
+  private physAddr: string;
+  private readonly createClientFn: (options: Record<string, unknown>) => any;
+  private readonly resolveLocalIpFn: (knxInterface?: string) => string | undefined;
+  private readonly networkCheckIntervalMs: number;
+  private readonly startupReadIntervalMs: number;
+  private readonly stepDelayMs: number;
+
+  constructor(deps: KnxServiceDeps = {}) {
+    super();
+    this.createClientFn =
+      deps.createClient ?? ((options) => new KNXClient(options as any));
+    this.resolveLocalIpFn = deps.resolveLocalIp ?? resolveKnxLocalIp;
+    this.networkCheckIntervalMs = deps.networkCheckIntervalMs ?? 5000;
+    this.startupReadIntervalMs = deps.startupReadIntervalMs ?? 280;
+    this.minCommandIntervalMs = deps.minCommandIntervalMs ?? 50;
+    this.stepDelayMs = deps.stepDelayMs ?? 180;
+    this.physAddr = deps.physAddr ?? (process.env.KNX_PHYS_ADDR || '1.2.6');
+  }
 
   public start(): void {
     const envEnabled = (process.env.KNX_ENABLED ?? 'true').toLowerCase();
@@ -41,13 +164,29 @@ export class KnxService extends EventEmitter {
       return;
     }
 
+    this.initClient();
+
+    if (this.networkWatchTimer) {
+      clearInterval(this.networkWatchTimer);
+    }
+    if (this.networkCheckIntervalMs > 0) {
+      this.networkWatchTimer = setInterval(() => {
+        void this.rebindIfNeeded('network-watch');
+      }, this.networkCheckIntervalMs);
+      this.networkWatchTimer.unref?.();
+    }
+  }
+
+  private initClient(targetLocalIp?: string): void {
     const ipAddr = process.env.KNX_MULTICAST_IP || '224.0.23.12';
     const ipPort = Number(process.env.KNX_PORT || 3671);
-    const physAddr = process.env.KNX_PHYS_ADDR || '1.2.6';
+    const physAddr = process.env.KNX_PHYS_ADDR || this.physAddr || '1.2.6';
+    this.physAddr = physAddr;
     const knxInterface = process.env.KNX_INTERFACE?.trim() || undefined;
+    const localIp = targetLocalIp ?? this.resolveLocalIpFn(knxInterface);
 
     try {
-      this.client = new KNXClient({
+      const client = this.createClientFn({
         ipAddr,
         ipPort,
         physAddr,
@@ -55,58 +194,173 @@ export class KnxService extends EventEmitter {
         KNXQueueSendIntervalMilliseconds: 50,
         suppress_ack_ldatareq: false,
         loglevel: 'error',
-        ...(knxInterface
-          ? /^\d+\.\d+\.\d+\.\d+$/.test(knxInterface)
-            ? { localIPAddress: knxInterface }
-            : { interface: knxInterface }
-          : {}),
+        ...(localIp
+          ? { localIPAddress: localIp }
+          : knxInterface
+            ? IPV4_REGEX.test(knxInterface)
+              ? { localIPAddress: knxInterface }
+              : { interface: knxInterface }
+            : {}),
       });
 
-      this.client.on(KNXClientEvents.connected, () => {
+      this.client = client;
+      this.boundLocalIp = localIp ?? client?._options?.localIPAddress ?? null;
+      this.needsRebind = false;
+
+      client.on(KNXClientEvents.connected, () => {
+        if (this.client !== client) return;
         this.connected = true;
-        console.log(`[KNX] Connected via Multicast ${ipAddr}:${ipPort} (physAddr ${physAddr})`);
+        console.log(
+          `[KNX] Connected via Multicast ${ipAddr}:${ipPort} (physAddr ${physAddr}, localIp ${this.boundLocalIp ?? 'auto'})`
+        );
         this.scheduleStartupStatusReads();
         this.emit('knx-status', this.getConnectionStatus());
       });
 
-      this.client.on(KNXClientEvents.disconnected, (reason: string) => {
+      client.on(KNXClientEvents.disconnected, (reason: string) => {
+        if (this.client !== client) return;
         this.connected = false;
         console.warn(`[KNX] Disconnected: ${reason}`);
         this.emit('knx-status', this.getConnectionStatus());
       });
 
-      this.client.on(KNXClientEvents.error, (err: Error) => {
-        console.error('[KNX] Error:', err.message);
+      client.on(KNXClientEvents.error, (err: Error & { code?: string }) => {
+        if (this.client !== client) return;
+        const msg = err?.message || String(err);
+        console.error('[KNX] Error:', msg);
+        if (
+          REBIND_ERROR_REGEX.test(msg) ||
+          (err?.code && REBIND_ERROR_REGEX.test(err.code))
+        ) {
+          this.needsRebind = true;
+        }
         this.emit('knx-status', this.getConnectionStatus());
       });
 
-      this.client.on(KNXClientEvents.indication, (packet, echoed) => {
-        if (echoed) return;
+      client.on(KNXClientEvents.indication, (packet: unknown, echoed: boolean) => {
+        if (this.client !== client || echoed) return;
         this.handleIndicationPacket(packet);
       });
 
-      this.client.Connect();
+      client.Connect();
     } catch (err) {
       console.error('[KNX] Failed to initialize KNXClient, falling back to mock state:', err);
       this.client = null;
       this.connected = false;
+      this.needsRebind = true;
       this.emit('knx-status', this.getConnectionStatus());
     }
   }
 
+  private async rebindIfNeeded(reason: string): Promise<void> {
+    if (!this.enabled) return;
+
+    const knxInterface = process.env.KNX_INTERFACE?.trim() || undefined;
+    const currentIp = this.resolveLocalIpFn(knxInterface);
+    const ipChanged =
+      Boolean(currentIp) && currentIp !== this.boundLocalIp;
+
+    if (!this.needsRebind && !ipChanged && this.client && this.connected) {
+      return;
+    }
+
+    if (!currentIp && !this.needsRebind) {
+      return;
+    }
+
+    if (this.reconnecting) {
+      return this.reconnecting;
+    }
+
+    this.reconnecting = (async () => {
+      try {
+        console.log(
+          `[KNX] Rebinding multicast socket (${reason}): ${this.boundLocalIp ?? 'none'} -> ${currentIp ?? 'auto'}`
+        );
+        if (this.startupReadTimer) {
+          clearTimeout(this.startupReadTimer);
+          this.startupReadTimer = null;
+        }
+        const oldClient = this.client;
+        this.client = null;
+        this.connected = false;
+        if (oldClient) {
+          try {
+            oldClient.removeAllListeners?.();
+            await oldClient.Disconnect?.();
+          } catch {
+            // Ignore errors closing stale socket
+          }
+        }
+
+        this.initClient(currentIp);
+
+        const activeClient = this.client;
+        if (activeClient && !this.connected) {
+          await new Promise<void>((resolve) => {
+            const timeout = setTimeout(resolve, 1000);
+            timeout.unref?.();
+            activeClient.once?.(KNXClientEvents.connected, () => {
+              clearTimeout(timeout);
+              resolve();
+            });
+          });
+        }
+      } finally {
+        this.reconnecting = null;
+      }
+    })();
+
+    return this.reconnecting;
+  }
+
+  private async writeTelegram(
+    ga: string,
+    value: unknown,
+    dpt: string
+  ): Promise<void> {
+    await this.rebindIfNeeded('pre-write');
+    if (!this.client) {
+      throw new Error('KNX client is not initialized');
+    }
+
+    try {
+      await this.client.write(ga, value, dpt);
+      if (this.needsRebind) {
+        throw new Error('Socket marked for rebind during write');
+      }
+    } catch (err: any) {
+      console.warn(
+        `[KNX] Write to ${ga} failed (${err?.message ?? err}), rebinding and retrying once...`
+      );
+      this.needsRebind = true;
+      await this.rebindIfNeeded('write-retry');
+      if (!this.client) {
+        throw err;
+      }
+      await this.client.write(ga, value, dpt);
+    }
+  }
+
   public async stop(): Promise<void> {
+    if (this.networkWatchTimer) {
+      clearInterval(this.networkWatchTimer);
+      this.networkWatchTimer = null;
+    }
     if (this.startupReadTimer) {
       clearTimeout(this.startupReadTimer);
       this.startupReadTimer = null;
     }
     if (this.client) {
+      const oldClient = this.client;
+      this.client = null;
+      this.connected = false;
       try {
-        await this.client.Disconnect();
+        oldClient.removeAllListeners?.();
+        await oldClient.Disconnect();
       } catch {
         // Ignore disconnect errors on shutdown
       }
-      this.client = null;
-      this.connected = false;
       this.emit('knx-status', this.getConnectionStatus());
     }
   }
@@ -119,6 +373,7 @@ export class KnxService extends EventEmitter {
       multicastIp: process.env.KNX_MULTICAST_IP || '224.0.23.12',
       port: Number(process.env.KNX_PORT || 3671),
       physAddr: process.env.KNX_PHYS_ADDR || '1.2.6',
+      localIp: this.boundLocalIp,
       lastTelegram: this.lastTelegramTimestamp,
       updatedAt: new Date().toISOString(),
     };
@@ -132,6 +387,7 @@ export class KnxService extends EventEmitter {
       multicastIp: process.env.KNX_MULTICAST_IP || '224.0.23.12',
       port: Number(process.env.KNX_PORT || 3671),
       physAddr: process.env.KNX_PHYS_ADDR || '1.2.6',
+      localIp: this.boundLocalIp,
       lastTelegram: this.lastTelegramTimestamp,
       devices: listKnxDevices(),
       environment: getKnxEnvironmentState(),
@@ -152,34 +408,34 @@ export class KnxService extends EventEmitter {
         throw new Error(`Device ${id} does not support dimming`);
       }
       const clamped = Math.max(0, Math.min(100, Math.round(payload.brightness)));
-      const shouldBeOn = payload.on !== undefined ? Boolean(payload.on) : clamped > 0;
+      const turningOff = clamped === 0 || payload.on === false;
+      const shouldBeOn = !turningOff;
+      const dimValue = turningOff ? 0 : clamped;
 
-      if (this.enabled && this.client) {
+      if (this.enabled && (this.client || this.needsRebind || this.reconnecting)) {
         await this.enqueueCommand(async () => {
-          await this.client!.write(device.dimGA!, clamped, '5.001');
-        });
-        if (payload.on !== undefined || clamped === 0 || clamped > 0) {
-          await this.enqueueCommand(async () => {
-            await this.client!.write(device.switchGA, shouldBeOn, '1.001');
+          await this.writeTelegram(device.dimGA!, dimValue, '5.004');
+          if (turningOff) {
+            await this.writeTelegram(device.switchGA, false, '1.001');
             if (device.altSwitchGA) {
-              await this.client!.write(device.altSwitchGA, shouldBeOn, '1.001');
+              await this.writeTelegram(device.altSwitchGA, false, '1.001');
             }
-          });
-        }
+          }
+        });
       }
 
-      const updated = updateLightState(id, { on: shouldBeOn, brightness: clamped })!;
+      const updated = updateLightState(id, { on: shouldBeOn, brightness: dimValue })!;
       this.emitStateUpdate(updated);
       return updated;
     }
 
     if (payload.on !== undefined) {
       const onVal = Boolean(payload.on);
-      if (this.enabled && this.client) {
+      if (this.enabled && (this.client || this.needsRebind || this.reconnecting)) {
         await this.enqueueCommand(async () => {
-          await this.client!.write(device.switchGA, onVal, '1.001');
+          await this.writeTelegram(device.switchGA, onVal, '1.001');
           if (device.altSwitchGA) {
-            await this.client!.write(device.altSwitchGA, onVal, '1.001');
+            await this.writeTelegram(device.altSwitchGA, onVal, '1.001');
           }
         });
       }
@@ -192,22 +448,35 @@ export class KnxService extends EventEmitter {
     return getKnxDeviceWithState(id)!;
   }
 
-  public async controlBlind(id: string, action: BlindAction): Promise<KnxDeviceWithState> {
+  public async controlBlind(
+    id: string,
+    action: BlindAction,
+    steps = 1
+  ): Promise<KnxDeviceWithState> {
     const device = getKnxDevice(id);
     if (!device || device.type !== 'blind') {
       throw new Error(`Unknown blind device: ${id}`);
     }
 
     const isMove = action === 'up' || action === 'down';
+    const isStep = action === 'stepUp' || action === 'stepDown';
     const targetGA = isMove ? device.moveGA : device.stepStopGA;
     const dpt = isMove ? '1.008' : '1.007';
     // KNX DPT 1.008: 0 = Up, 1 = Down
     // KNX DPT 1.007: 0 = Step Up / Stop, 1 = Step Down
     const bitValue = action === 'down' || action === 'stepDown' ? 1 : 0;
+    const pulseCount = isStep
+      ? Math.max(1, Math.min(10, Math.round(Number.isFinite(steps) ? steps : 1)))
+      : 1;
 
-    if (this.enabled && this.client) {
+    if (this.enabled && (this.client || this.needsRebind || this.reconnecting)) {
       await this.enqueueCommand(async () => {
-        await this.client!.write(targetGA, bitValue, dpt);
+        for (let i = 0; i < pulseCount; i++) {
+          await this.writeTelegram(targetGA, bitValue, dpt);
+          if (i < pulseCount - 1 && this.stepDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, this.stepDelayMs));
+          }
+        }
       });
     }
 
@@ -237,7 +506,7 @@ export class KnxService extends EventEmitter {
         const updated = updateLightState(res.deviceId, { on: val });
         if (updated) this.emitStateUpdate(updated);
       } else if (res.role === 'dim') {
-        const decoded = Number(dptlib.fromBuffer(rawBuffer, dptlib.resolve('5.001')));
+        const decoded = Number(dptlib.fromBuffer(rawBuffer, dptlib.resolve('5.004')));
         if (!Number.isNaN(decoded)) {
           const brightness = Math.max(0, Math.min(100, Math.round(decoded)));
           const updated = updateLightState(res.deviceId, {
@@ -258,14 +527,19 @@ export class KnxService extends EventEmitter {
         });
         if (updated) this.emitStateUpdate(updated);
       } else if (res.role === 'posHeight' || res.role === 'posSlat') {
-        const { raw, percent } = this.decodeTwoBytePosition(rawBuffer);
+        const { raw, percent } = decodeBlindPositionPercent(rawBuffer);
         const updated = updateBlindState(
           res.deviceId,
           res.role === 'posHeight'
             ? { heightPos: percent, rawHeightPos: raw }
             : { slatPos: percent, rawSlatPos: raw }
         );
-        if (updated) this.emitStateUpdate(updated);
+        if (updated) {
+          this.emitStateUpdate(updated);
+          if (res.deviceId === 'blind-west' || res.deviceId === 'blind-south') {
+            this.syncBlindsAllAggregate(res.role);
+          }
+        }
       } else if (res.role.startsWith('weather_')) {
         this.handleWeatherTelegram(res.role, rawBuffer);
       }
@@ -363,30 +637,54 @@ export class KnxService extends EventEmitter {
     return null;
   }
 
-  private decodeTwoBytePosition(buf: Buffer): { raw: number; percent: number } {
-    if (buf.length === 1) {
-      const raw = buf.readUInt8(0);
-      const percent = raw <= 100 ? raw : Math.round((raw / 255) * 100);
-      return { raw, percent };
-    }
-    if (buf.length >= 2) {
-      const raw = buf.readUInt16BE(0);
-      if (raw <= 100) {
-        return { raw, percent: raw };
+  private syncBlindsAllAggregate(role: 'posHeight' | 'posSlat'): void {
+    const children = ['blind-west', 'blind-south']
+      .map((id) => getKnxDeviceWithState(id))
+      .filter(
+        (d): d is Extract<KnxDeviceWithState, { type: 'blind' }> =>
+          Boolean(d && d.type === 'blind')
+      );
+
+    if (role === 'posHeight') {
+      const busKnown = children
+        .filter((c) => c.state.rawHeightPos !== undefined && c.state.heightPos !== undefined)
+        .map((c) => c.state.heightPos!);
+      const values =
+        busKnown.length > 0
+          ? busKnown
+          : children
+              .filter((c) => c.state.heightPos !== undefined)
+              .map((c) => c.state.heightPos!);
+      if (values.length > 0) {
+        const avg = Math.round(values.reduce((sum, v) => sum + v, 0) / values.length);
+        const updatedAll = updateBlindState('blinds-all', { heightPos: avg });
+        if (updatedAll) this.emitStateUpdate(updatedAll);
       }
-      if (raw <= 255) {
-        return { raw, percent: Math.round((raw / 255) * 100) };
+    } else {
+      const busKnown = children
+        .filter((c) => c.state.rawSlatPos !== undefined && c.state.slatPos !== undefined)
+        .map((c) => c.state.slatPos!);
+      const values =
+        busKnown.length > 0
+          ? busKnown
+          : children
+              .filter((c) => c.state.slatPos !== undefined)
+              .map((c) => c.state.slatPos!);
+      if (values.length > 0) {
+        const avg = Math.round(values.reduce((sum, v) => sum + v, 0) / values.length);
+        const updatedAll = updateBlindState('blinds-all', { slatPos: avg });
+        if (updatedAll) this.emitStateUpdate(updatedAll);
       }
-      return { raw, percent: Math.round((raw / 65535) * 100) };
     }
-    return { raw: 0, percent: 0 };
   }
 
   private handleIndicationPacket(packet: any): void {
     try {
-      this.lastTelegramTimestamp = new Date().toISOString();
       const cemi = packet?.cEMIMessage;
       if (!cemi || !cemi.npdu || !cemi.dstAddress) return;
+      const srcAddr = cemi.srcAddress?.toString?.();
+      if (srcAddr && srcAddr === this.physAddr) return;
+      this.lastTelegramTimestamp = new Date().toISOString();
       if (!cemi.npdu.isGroupWrite && !cemi.npdu.isGroupResponse) return;
 
       const ga = cemi.dstAddress.toString();
@@ -412,10 +710,10 @@ export class KnxService extends EventEmitter {
       this.client.read(target.ga).catch((err) => {
         console.warn(`[KNX] Startup read failed for ${target.ga}:`, err?.message ?? err);
       });
-      this.startupReadTimer = setTimeout(readNext, 100);
+      this.startupReadTimer = setTimeout(readNext, this.startupReadIntervalMs);
     };
 
-    this.startupReadTimer = setTimeout(readNext, 100);
+    this.startupReadTimer = setTimeout(readNext, this.startupReadIntervalMs);
   }
 
   private enqueueCommand(fn: () => Promise<void>): Promise<void> {

@@ -93,10 +93,8 @@ export const KZ_WEST_DEVICES: readonly KnxDeviceConfig[] = [
     name: 'Deckenlicht KZ West',
     room: 'KZ West',
     type: 'light',
-    switchGA: '0/0/203',
-    altSwitchGA: '0/0/29',
-    statusGA: '0/0/206',
-    altStatusGA: '0/0/55',
+    switchGA: '0/0/29',
+    statusGA: '0/0/55',
   },
   {
     id: 'desk-light',
@@ -201,7 +199,7 @@ for (const device of KZ_WEST_DEVICES) {
     registerGa(device.altSwitchGA, { deviceId: device.id, role: 'altSwitch', dpt: '1.001' });
     registerGa(device.statusGA, { deviceId: device.id, role: 'status', dpt: '1.001' });
     registerGa(device.altStatusGA, { deviceId: device.id, role: 'altStatus', dpt: '1.001' });
-    registerGa(device.dimGA, { deviceId: device.id, role: 'dim', dpt: '5.001' });
+    registerGa(device.dimGA, { deviceId: device.id, role: 'dim', dpt: '5.004' });
   } else {
     stateStore.set(device.id, {
       lastAction: null,
@@ -211,8 +209,8 @@ for (const device of KZ_WEST_DEVICES) {
     });
     registerGa(device.moveGA, { deviceId: device.id, role: 'move', dpt: '1.008' });
     registerGa(device.stepStopGA, { deviceId: device.id, role: 'stepStop', dpt: '1.007' });
-    registerGa(device.posHeightGA, { deviceId: device.id, role: 'posHeight', dpt: '7.001' });
-    registerGa(device.posSlatGA, { deviceId: device.id, role: 'posSlat', dpt: '7.001' });
+    registerGa(device.posHeightGA, { deviceId: device.id, role: 'posHeight', dpt: '9.001' });
+    registerGa(device.posSlatGA, { deviceId: device.id, role: 'posSlat', dpt: '9.001' });
   }
 }
 
@@ -390,7 +388,7 @@ export function getStartupReadGroupAddresses(): Array<{ ga: string; dpt: string 
       const candidates: Array<{ ga?: string; dpt: string }> = [
         { ga: device.statusGA ?? device.switchGA, dpt: '1.001' },
         { ga: device.altStatusGA, dpt: '1.001' },
-        { ga: device.dimGA, dpt: '5.001' },
+        { ga: device.dimGA, dpt: '5.004' },
       ];
       for (const c of candidates) {
         if (c.ga && !seen.has(c.ga)) {
@@ -400,8 +398,8 @@ export function getStartupReadGroupAddresses(): Array<{ ga: string; dpt: string 
       }
     } else {
       const candidates: Array<{ ga?: string; dpt: string }> = [
-        { ga: device.posHeightGA, dpt: '7.001' },
-        { ga: device.posSlatGA, dpt: '7.001' },
+        { ga: device.posHeightGA, dpt: '9.001' },
+        { ga: device.posSlatGA, dpt: '9.001' },
       ];
       for (const c of candidates) {
         if (c.ga && !seen.has(c.ga)) {

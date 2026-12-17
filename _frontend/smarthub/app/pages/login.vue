@@ -2,6 +2,7 @@
 import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useSmarthubApi } from '../composables/use-smarthub-api.js'
+import { mapAuthError } from '../utils/auth-errors'
 
 const router = useRouter()
 
@@ -32,24 +33,15 @@ onMounted(async () => {
   }
 })
 
-const ERROR_TRANSLATIONS: Record<string, string> = {
-  'Invalid credentials': 'Email or password incorrect',
-  'Email already registered': 'This email is already registered',
-  'Password must be at least 8 characters': 'Password must be at least 8 characters long',
-  'Invalid email format': 'Invalid email format',
-  'Internal server error': 'Server error — please try again later',
-}
-
-function translateError(msg: string): string {
-  if (ERROR_TRANSLATIONS[msg]) return ERROR_TRANSLATIONS[msg]
-  if (msg.startsWith('Missing required parameter')) return 'Please fill in all fields'
-  return msg
-}
-
 function clearErrors() {
   errors.name = ''
   errors.email = ''
   errors.password = ''
+  errors.general = ''
+}
+
+function clearFieldError(field: 'name' | 'email' | 'password') {
+  errors[field] = ''
   errors.general = ''
 }
 
@@ -94,19 +86,8 @@ const submit = async () => {
     }
     await router.push('/dashboard')
   } catch (e) {
-    const msg = e instanceof Error ? e.message : 'Unknown error'
-    const translated = translateError(msg)
-
-    // Route specific backend errors to the relevant field
-    if (msg === 'Invalid email format' || msg === 'Missing required parameter: email') {
-      errors.email = translated
-    } else if (msg === 'Password must be at least 8 characters' || msg === 'Missing required parameter: password') {
-      errors.password = translated
-    } else if (msg === 'Missing required parameter: name') {
-      errors.name = 'Name is required'
-    } else {
-      errors.general = translated
-    }
+    const { field, message } = mapAuthError(e)
+    errors[field] = message
   } finally {
     loading.value = false
   }
@@ -128,6 +109,7 @@ const submit = async () => {
           placeholder="Name"
           autocomplete="name"
           :class="{ 'input-error': errors.name }"
+          @input="clearFieldError('name')"
         />
         <p v-if="errors.name" class="field-error">{{ errors.name }}</p>
       </div>
@@ -138,6 +120,7 @@ const submit = async () => {
           placeholder="Email"
           autocomplete="email"
           :class="{ 'input-error': errors.email }"
+          @input="clearFieldError('email')"
         />
         <p v-if="errors.email" class="field-error">{{ errors.email }}</p>
       </div>
@@ -146,18 +129,21 @@ const submit = async () => {
           v-model="password"
           type="password"
           placeholder="Password"
-          autocomplete="current-password"
+          :autocomplete="mode === 'register' ? 'new-password' : 'current-password'"
           :class="{ 'input-error': errors.password }"
+          @input="clearFieldError('password')"
         />
         <p v-if="errors.password" class="field-error">{{ errors.password }}</p>
+      </div>
+
+      <div v-if="errors.general" class="auth-error-banner" role="alert">
+        {{ errors.general }}
       </div>
 
       <button type="submit" :disabled="loading">
         {{ loading ? 'Please wait…' : mode === 'login' ? 'Log In' : 'Register' }}
       </button>
     </form>
-
-    <p v-if="errors.general" class="auth-error">{{ errors.general }}</p>
 
     <button class="auth-toggle" type="button" @click="mode = mode === 'login' ? 'register' : 'login'; clearErrors()">
       {{ mode === 'login' ? 'No account yet? Register' : 'Already have an account? Log in' }}
@@ -238,9 +224,16 @@ const submit = async () => {
   cursor: default;
 }
 
-.auth-error {
+.auth-error-banner {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
   color: var(--color-error-dark);
-  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 10px 14px;
+  text-align: left;
 }
 
 .auth-toggle {

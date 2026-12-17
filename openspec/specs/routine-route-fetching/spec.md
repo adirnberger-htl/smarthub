@@ -35,11 +35,11 @@ When a routine's start address or destination address is geocoded or configured,
 - **THEN** `CarWidget` does not issue any new geocoding or car route requests
 
 ### Requirement: Car-mode routine auto-configuration
-When a user executes Auto-Configure on a routine configured with `transportMode === 'car'`, the system SHALL geocode missing start and destination coordinates, query `/api/car/route` with the target arrival time, and automatically calculate and set the routine's `startTime` (departure time minus a commute buffer), `endTime` (target arrival time), and suggested pre-commute wake-up alarms.
+When a user executes Auto-Configure on a routine configured with `transportMode === 'car'`, the system SHALL geocode missing start and destination coordinates, query `/api/car/route` with the target arrival time, and automatically calculate and set the routine's `startTime` (departure time minus 60 minutes), `endTime` (target arrival time plus 30 minutes), and a pre-commute wake-up alarm (departure time minus 45 minutes).
 
 #### Scenario: User auto-configures a car routine
 - **WHEN** the user clicks "Auto-Configure" on a routine with transport mode "Car", a valid start address, destination address, and arrival time of 08:30
-- **THEN** the system resolves coordinates, calculates car commute duration, sets the routine `startTime` to the required departure time, and configures linked morning alarms
+- **THEN** the system resolves coordinates, calculates car commute duration, sets the routine `startTime` to 60 minutes before departure, `endTime` to 30 minutes after arrival, and configures a linked alarm 45 minutes before departure
 
 ### Requirement: Commit-based address input updates
 `AddressAutocomplete` SHALL fetch autocomplete suggestions while typing (debounced) but SHALL only commit the updated address value to its bound routine model when the user selects a suggestion or blurs/commits the input field.
@@ -79,23 +79,23 @@ Routine route calculation and display SHALL be handled exclusively by active das
 - **THEN** commute routes are displayed only inside the active `BusWidget` or `CarWidget` without any separate `<div class="route-preview">` element
 
 ### Requirement: Commute mode speed comparison indicator in routine configuration
-The system SHALL display an indicator comparing driving and public transit travel times for each configured routine when start and destination locations are available. Comparison fetches SHALL be scoped strictly to changes in routing parameters (`startAddress`, `destination`, `arrivalTime`), SHALL maintain isolated debounce timers per routine without cancelling sibling routine requests, and SHALL persist resolved coordinates to the routine model ONLY when coordinates were newly geocoded.
+The system SHALL integrate driving and public transit travel time comparison directly into each routine's **Public Transport / Car** segmented mode selector rather than displaying a separate verbose text pill in the accordion header. Comparison fetches SHALL remain scoped strictly to changes in routing parameters (`startAddress`, `destination`, `arrivalTime`), SHALL maintain isolated debounce timers per routine without cancelling sibling routine requests, and SHALL persist resolved coordinates to the routine model ONLY when coordinates were newly geocoded.
 
 #### Scenario: Car is faster than public transport
 - **WHEN** a routine has resolved start and destination coordinates and car travel duration is shorter than public transit duration by at least 2 minutes for the target arrival time
-- **THEN** the indicator displays that Car is faster along with the difference in minutes and both durations (e.g. "Car is 15 min faster (20m vs 35m)")
+- **THEN** both mode buttons display their compact duration in minutes (e.g. `13m` on Car, `28m` on Public Transport) and the Car button receives a faster-mode visual highlight (accent indicator / bolt icon) with no extra explanatory sentence text
 
 #### Scenario: Public transport is faster than car
 - **WHEN** a routine has resolved start and destination coordinates and public transit duration is shorter than car travel duration by at least 2 minutes for the target arrival time
-- **THEN** the indicator displays that Public Transport is faster along with the difference in minutes and both durations (e.g. "Public Transport is 8 min faster (22m vs 30m)")
+- **THEN** both mode buttons display their compact duration in minutes and the Public Transport button receives a faster-mode visual highlight (accent indicator / bolt icon) with no extra explanatory sentence text
 
 #### Scenario: Both travel modes have similar duration
 - **WHEN** driving and public transit durations are within 1 minute of each other
-- **THEN** the indicator displays that both modes have similar travel times (e.g. "Similar travel time (~25 min)")
+- **THEN** both mode buttons display their compact duration in minutes without highlighting either option as faster
 
 #### Scenario: Unresolved coordinates or unavailable route
 - **WHEN** start address or destination address is empty, or one of the transport modes returns no valid route
-- **THEN** the indicator gracefully omits relative comparison text or displays an informative notice without throwing errors
+- **THEN** any available mode displays its compact duration while an unavailable mode displays a subtle muted placeholder or omits duration without showing verbose error text or throwing errors
 
 #### Scenario: Debounced comparison and coordinate reuse
 - **WHEN** the user updates arrival time or address fields in routine settings
@@ -110,19 +110,31 @@ The system SHALL display an indicator comparing driving and public transit trave
 - **THEN** no routine update or persistence event is triggered, preventing cyclical re-renders and recursive network requests
 
 ### Requirement: Structured accordion routine list presentation in settings
-The Routine Settings interface SHALL present routines in an accordion layout featuring compact summary card headers and expandable configuration panels, preventing an endless vertical scroll of full forms. An expansion toggle chevron indicator on each card header SHALL visually reflect the current expansion state of the routine card.
+The Routine Settings interface SHALL present routines in an accordion layout featuring compact summary card headers and smoothly expandable configuration panels. Routine expansion state SHALL respect explicit user collapse actions and SHALL NOT snap back open on subsequent routine data updates, saves, or deletions.
 
 #### Scenario: Collapsed routine card header display
 - **WHEN** a routine card is in a collapsed state
-- **THEN** its header displays the routine name, transport mode badge, active days badges, target arrival time, the commute mode comparison badge, an expand/collapse toggle chevron pointing right, and a delete action button in a compact row
+- **THEN** its header displays the expand/collapse chevron pointing right, the routine name, transport mode badge, active days badge, and target arrival time in a compact row without a Delete button or verbose comparison text pill
 
 #### Scenario: Toggling accordion expansion
 - **WHEN** a user clicks on a collapsed routine card header
-- **THEN** the selected routine expands to reveal full editing controls (transport selector, visibility window, address autocompletes, linked alarms) while other routines remain collapsed or collapse, and its header toggle chevron rotates to point downward
+- **THEN** the selected routine smoothly expands to reveal its editing controls while other routines collapse, and its header toggle chevron rotates to point downward
 
 #### Scenario: Collapsing an expanded routine card
-- **WHEN** an expanded routine card is collapsed by clicking its header
-- **THEN** the routine editing controls are hidden and the toggle chevron rotates back to pointing right
+- **WHEN** a user collapses an expanded routine card by clicking its header, including when subsequent background routine updates, saves, or comparison coordinate persistence occur
+- **THEN** the routine editing controls are hidden, the toggle chevron rotates back to pointing right, and the routine card remains collapsed without automatically snapping open
+
+#### Scenario: Creating a new routine expands only the newly created card
+- **WHEN** the user clicks `+ New Routine`
+- **THEN** the newly created routine card expands automatically while previously existing routine cards remain collapsed
+
+#### Scenario: Deleting a routine from inside the expanded card
+- **WHEN** the user opens a routine card and clicks Delete inside the card body
+- **THEN** the routine is removed and remaining routine cards stay collapsed without snapping another card open
+
+#### Scenario: Collapsible Visibility Window and Alarms disclosure
+- **WHEN** a user expands a routine card
+- **THEN** Dashboard Visibility Window and Linked Alarms are grouped inside a collapsible summary row (showing active window and alarm count, e.g. `13:54–15:38 · 1 alarm`) that expands on tap to edit individual times and alarms
 
 #### Scenario: Inline or header routine name customization
 - **WHEN** a user updates a routine's name

@@ -1,12 +1,17 @@
 <template>
   <Transition name="osd-fade">
     <div
-      v-if="state.visible && state.mode !== 'IDLE'"
+      v-show="state.visible && state.mode !== 'IDLE'"
       class="osd-backdrop"
       role="status"
       aria-live="polite"
     >
-      <div class="osd-hud" :class="{ 'osd-hud--toast': state.mode === 'TOAST' }">
+      <div
+        class="osd-hud"
+        :class="{
+          'osd-hud--toast': state.mode === 'TOAST',
+        }"
+      >
         <div class="osd-hud__shell">
           <!-- Main Content Area -->
           <div class="osd-main">
@@ -44,7 +49,7 @@
 
             <!-- 0. TOAST Body: Smart Light Scene Memory Chips or Quick State -->
             <div
-              v-if="state.mode === 'TOAST' && state.sceneChips.length > 0"
+              v-show="state.mode === 'TOAST' && state.sceneChips.length > 0"
               class="osd-scene-grid"
             >
               <div
@@ -55,7 +60,7 @@
               >
                 <span
                   class="osd-scene-chip__dot"
-                  :style="chip.color && chip.active ? { background: chip.color, boxShadow: `0 0 8px ${chip.color}` } : {}"
+                  :style="chip.color && chip.active ? { background: chip.color } : {}"
                 ></span>
                 <div class="osd-scene-chip__text">
                   <span class="osd-scene-chip__label">{{ chip.label }}</span>
@@ -64,44 +69,77 @@
               </div>
             </div>
 
-            <!-- 1. Blind Slat Angle Mode (3D Three.js Simulation) -->
-            <div v-else-if="state.mode === 'blind_angle'" class="osd-body">
+            <!-- 1. Blind Slat Angle Mode (Frozen props when hidden; compositor-only blades & bar) -->
+            <div v-show="state.mode === 'blind_angle'" class="osd-body">
               <Blind3dViewport
-                :slat-angle-percent="state.blindAngle"
-                :environment="state.environment"
+                :slat-angle-percent="frozenViewport.slatAngle"
+                :target-angle-percent="frozenViewport.targetAngle"
+                :environment="frozenViewport.environment"
+                :ceiling-light-on="frozenViewport.ceilingLightOn"
+                :desk-light-brightness="frozenViewport.deskLightBrightness"
+                :room-leds-on="frozenViewport.roomLedsOn"
+                :room-leds-brightness="frozenViewport.roomLedsBrightness"
+                :room-leds-color="frozenViewport.roomLedsColor"
               />
-              <div class="osd-progress-track osd-progress-track--slim">
+              <!-- Dual-Layer Compositor-Only Bar: solid blue = real KNX bus angle, amber = tap target -->
+              <div class="osd-blind-track-wrap">
+                <div class="osd-progress-track osd-progress-track--slim osd-progress-track--dual">
+                  <div
+                    class="osd-progress-target-fill"
+                    :style="{ transform: `scaleX(${state.blindTargetAngle / 100})` }"
+                  ></div>
+                  <div
+                    class="osd-progress-fill osd-progress-fill--blind"
+                    :style="{ transform: `scaleX(${state.blindAngle / 100})` }"
+                  ></div>
+                  <div
+                    class="osd-progress-sync-sheen"
+                    :class="{ 'osd-progress-sync-sheen--active': syncFlashActive }"
+                  ></div>
+                </div>
+                <!-- GPU-composited target marker pin (translate3d on full-width carrier) -->
                 <div
-                  class="osd-progress-fill osd-progress-fill--blind"
-                  :style="{ width: `${state.blindAngle}%` }"
-                ></div>
+                  class="osd-pin-carrier"
+                  :style="{ transform: `translate3d(${state.blindTargetAngle}%, 0, 0)` }"
+                >
+                  <div
+                    class="osd-blind-target-pin"
+                    :class="{
+                      'osd-blind-target-pin--diverged': isBlindTargetDiverged,
+                    }"
+                  ></div>
+                </div>
               </div>
               <div class="osd-scale-labels">
                 <span>0° Open</span>
-                <span>45° Half</span>
+                <span v-if="state.blindPressDir" class="osd-blind-press-ack">
+                  {{ state.blindPressDir === 'up' ? '▲ Holding…' : '▼ Holding…' }}
+                </span>
                 <span>90° Closed</span>
               </div>
             </div>
 
             <!-- 2. LED Strip RGB Color Mode -->
-            <div v-else-if="state.mode === 'led_rgb'" class="osd-body">
+            <div v-show="state.mode === 'led_rgb'" class="osd-body">
               <div class="osd-rgb-row">
                 <div
                   class="osd-color-swatch"
                   :style="{
                     backgroundColor: state.ledHex,
-                    boxShadow: `0 0 28px ${state.ledHex}77`,
+                    borderColor: state.ledHex,
                   }"
                 ></div>
                 <div class="osd-spectrum-wrap">
                   <div class="osd-spectrum-bar">
                     <div
-                      class="osd-spectrum-thumb"
-                      :style="{
-                        left: `${(state.ledHue / 360) * 100}%`,
-                        borderColor: state.ledHex,
-                      }"
-                    ></div>
+                      class="osd-thumb-carrier"
+                      :style="{ transform: `translate3d(${(state.ledHue / 360) * 100}%, 0, 0)` }"
+                    >
+                      <div
+                        class="osd-spectrum-thumb"
+                        :style="{ borderColor: state.ledHex }"
+                      ></div>
+                    </div>
                   </div>
                   <div class="osd-scale-labels">
                     <span>0° Red</span>
@@ -115,7 +153,7 @@
 
             <!-- 3. Brightness Mode (Desk Light or LED Strip) -->
             <div
-              v-else-if="
+              v-show="
                 state.mode === 'desk_brightness' || state.mode === 'led_brightness'
               "
               class="osd-body"
@@ -124,7 +162,7 @@
                 <div
                   class="osd-progress-fill"
                   :style="{
-                    width: `${activeBrightness}%`,
+                    transform: `scaleX(${activeBrightness / 100})`,
                     background: brightnessFillGradient,
                   }"
                 ></div>
@@ -137,10 +175,9 @@
             </div>
           </div>
 
-          <!-- Subtle Vertical 4-Segment Side Progress Rail (Knob Click Cycle) -->
-          <!-- Only rendered when cycling knob configuration slots; hidden during pure button toasts and standalone controls -->
+          <!-- Subtle Vertical 3-Segment Side Progress Rail (Knob Click Cycle) -->
           <div
-            v-if="state.mode !== 'TOAST' && !state.isStandalone"
+            v-show="state.mode !== 'TOAST' && !state.isStandalone"
             class="osd-side-rail"
             aria-label="Knob configuration slot progress rail"
           >
@@ -162,12 +199,12 @@
           </div>
         </div>
 
-        <!-- Bottom Smooth Countdown Progress Bar -->
+        <!-- Bottom Smooth Countdown Progress Bar (no :key DOM remount) -->
         <div class="osd-timer-track">
           <div
-            :key="state.timerRevision"
+            ref="timerBarRef"
             class="osd-timer-bar"
-            :class="{ 'osd-timer-bar--animating': state.isCountingDown }"
+            :class="{ 'osd-timer-bar--animating': timerBarActive }"
           ></div>
         </div>
       </div>
@@ -176,7 +213,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   useDeviceOsd,
   KNOB_SLOT_METADATA,
@@ -185,11 +222,113 @@ import Blind3dViewport from './blind-3d-viewport.vue'
 
 const { state, activeDevice, initDeviceOsd, destroyDeviceOsd } = useDeviceOsd()
 
+const timerBarRef = ref<HTMLElement | null>(null)
+const timerBarActive = ref(false)
+const syncFlashActive = ref(false)
+let syncFlashTimer: ReturnType<typeof setTimeout> | null = null
+let timerRafId: number | null = null
+let syncFlashRafId: number | null = null
+
+// Freeze Blind3dViewport props while OSD is hidden so background KNX SSE ticks do 0 SVG work
+const frozenViewport = shallowRef({
+  slatAngle: state.value.blindAngle,
+  targetAngle: state.value.blindTargetAngle,
+  environment: state.value.environment,
+  ceilingLightOn: false,
+  deskLightBrightness: 0,
+  roomLedsOn: false,
+  roomLedsBrightness: 100,
+  roomLedsColor: '#00ff66',
+})
+
+function syncFrozenViewport() {
+  const s = state.value
+  const desk = s.devices['desk-light']
+  const leds = s.devices['room-leds']
+  frozenViewport.value = {
+    slatAngle: s.blindAngle,
+    targetAngle: s.blindTargetAngle,
+    environment: s.environment,
+    ceilingLightOn: Boolean(s.devices['ceiling-light']?.state.on),
+    deskLightBrightness: desk?.state.on ? (desk.state.brightness ?? s.deskBrightness) : 0,
+    roomLedsOn: Boolean(leds?.state.on),
+    roomLedsBrightness: leds?.state.brightness ?? s.ledBrightness,
+    roomLedsColor: leds?.state.rgb ?? s.ledHex,
+  }
+}
+
+watch(
+  () => [
+    state.value.visible && state.value.mode === 'blind_angle',
+    state.value.blindAngle,
+    state.value.blindTargetAngle,
+    state.value.environment,
+    state.value.devices['ceiling-light']?.state.on,
+    state.value.devices['desk-light']?.state.on,
+    state.value.devices['desk-light']?.state.brightness,
+    state.value.devices['room-leds']?.state.on,
+    state.value.devices['room-leds']?.state.brightness,
+    state.value.devices['room-leds']?.state.rgb,
+  ],
+  ([isBlindVisible]) => {
+    if (isBlindVisible) {
+      syncFrozenViewport()
+    }
+  },
+  { immediate: true }
+)
+
+watch(
+  () => [state.value.isCountingDown, state.value.timerRevision] as const,
+  ([counting]) => {
+    if (timerRafId !== null) {
+      cancelAnimationFrame(timerRafId)
+      timerRafId = null
+    }
+    if (!counting) {
+      timerBarActive.value = false
+      return
+    }
+    // Restart CSS keyframe cleanly without destroying/remounting DOM node
+    timerBarActive.value = false
+    timerRafId = requestAnimationFrame(() => {
+      timerRafId = null
+      if (state.value.isCountingDown) {
+        timerBarActive.value = true
+      }
+    })
+  }
+)
+
+watch(
+  () => state.value.blindSyncPulse,
+  (pulse) => {
+    if (pulse <= 0) return
+    if (syncFlashTimer) clearTimeout(syncFlashTimer)
+    syncFlashActive.value = false
+    if (syncFlashRafId !== null) cancelAnimationFrame(syncFlashRafId)
+    syncFlashRafId = requestAnimationFrame(() => {
+      syncFlashRafId = null
+      syncFlashActive.value = true
+      syncFlashTimer = setTimeout(() => {
+        syncFlashTimer = null
+        syncFlashActive.value = false
+      }, 520)
+    })
+  }
+)
+
 onMounted(() => {
   initDeviceOsd()
 })
 
 onUnmounted(() => {
+  if (syncFlashTimer) clearTimeout(syncFlashTimer)
+  if (timerRafId !== null) cancelAnimationFrame(timerRafId)
+  if (syncFlashRafId !== null) {
+    cancelAnimationFrame(syncFlashRafId)
+    syncFlashRafId = null
+  }
   destroyDeviceOsd()
 })
 
@@ -208,6 +347,10 @@ const brightnessFillGradient = computed(() => {
 })
 
 const slatTiltDegrees = computed(() => Math.round((state.value.blindAngle / 100) * 90))
+const targetTiltDegrees = computed(() => Math.round((state.value.blindTargetAngle / 100) * 90))
+const isBlindTargetDiverged = computed(
+  () => Math.abs(state.value.blindTargetAngle - state.value.blindAngle) >= 3
+)
 
 const isToastPositive = computed(() => {
   if (state.value.toastKind === 'scene_restored') return true
@@ -236,23 +379,23 @@ const headerEyebrow = computed(() => {
     return `SLOT ${state.value.activeSlotIndex + 1} OF ${state.value.slotOrder.length} • ${label}`
   }
   if (state.value.toastKind === 'scene_saved' || state.value.toastKind === 'scene_restored') {
-    return 'BUTTON 6 • SMART LIGHT SCENE MEMORY'
+    return 'SCENE MEMORY'
   }
-  return 'KZ WEST • HARDWARE CONTROL'
+  return activeDevice.value?.category === 'blind' ? 'BLINDS' : 'LIGHTS'
 })
 
 const headerTitle = computed(() => {
   switch (state.value.mode) {
     case 'blind_angle':
-      return 'Alle Jalousien KZ West'
+      return 'Blinds'
     case 'desk_brightness':
-      return 'Schreibtischlicht Arthur'
+      return 'Desk Light'
     case 'led_rgb':
-      return 'LED Strip KZ West — Color'
+      return 'LED Strip — Color'
     case 'led_brightness':
-      return 'LED Strip KZ West — Brightness'
+      return 'LED Strip — Brightness'
     default:
-      return state.value.toastTitle || 'KZ West Smart Control'
+      return state.value.toastTitle || 'Smart Control'
   }
 })
 
@@ -273,7 +416,7 @@ const activeMetricPrimary = computed(() => {
 const activeMetricSecondary = computed(() => {
   switch (state.value.mode) {
     case 'blind_angle':
-      return `${state.value.blindAngle}% Tilt`
+      return isBlindTargetDiverged.value ? `→ ${targetTiltDegrees.value}°` : ''
     case 'led_rgb':
       return state.value.ledHex.toUpperCase()
     default:
@@ -298,11 +441,13 @@ const iconBadgeStyle = computed(() => {
   position: fixed;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  transform: translate3d(-50%, -50%, 0);
   z-index: 10000;
   pointer-events: none;
   width: min(92vw, 680px);
   font-family: var(--font-sans);
+  contain: layout style;
+  will-change: transform;
 }
 
 .osd-hud {
@@ -510,9 +655,8 @@ const iconBadgeStyle = computed(() => {
   width: 68px;
   height: 68px;
   border-radius: 18px;
-  border: 2px solid var(--border-strong);
+  border: 3px solid var(--border-strong);
   flex-shrink: 0;
-  transition: background-color 0.06s linear, box-shadow 0.06s linear;
 }
 
 .osd-spectrum-wrap {
@@ -539,20 +683,28 @@ const iconBadgeStyle = computed(() => {
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
+.osd-thumb-carrier {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
 .osd-spectrum-thumb {
   position: absolute;
   top: 50%;
+  left: 0;
   width: 28px;
   height: 28px;
   border-radius: 50%;
   background: #ffffff;
   border: 4px solid #00ff66;
   transform: translate(-50%, -50%);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
-  transition: left 0.05s linear;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
 }
 
 .osd-progress-track {
+  position: relative;
   height: 20px;
   border-radius: 999px;
   background: var(--border-base);
@@ -564,13 +716,91 @@ const iconBadgeStyle = computed(() => {
 }
 
 .osd-progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: 999px;
-  transition: width 0.06s linear;
+  transform-origin: left center;
+  will-change: transform;
 }
 
 .osd-progress-fill--blind {
   background: linear-gradient(90deg, var(--color-primary), var(--transit-train));
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.osd-progress-sync-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: #fbbf24;
+  opacity: 0;
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity 0.48s ease-out;
+}
+
+.osd-progress-sync-sheen--active {
+  opacity: 0.45;
+  transition: opacity 0.08s ease-in;
+}
+
+.osd-blind-track-wrap {
+  position: relative;
+  width: 100%;
+  padding: 4px 0;
+}
+
+.osd-progress-track--dual {
+  position: relative;
+}
+
+.osd-progress-target-fill {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  background: rgba(251, 191, 36, 0.36);
+  border-radius: 999px;
+  transform-origin: left center;
+  will-change: transform;
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.osd-progress-track--dual .osd-progress-fill--blind {
+  position: relative;
+  z-index: 2;
+}
+
+.osd-pin-carrier {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  will-change: transform;
+  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.osd-blind-target-pin {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 4px;
+  height: 18px;
+  border-radius: 999px;
+  background: #38bdf8;
+  transform: translate(-50%, -50%);
+  transition: background-color 0.25s ease;
+  pointer-events: none;
+}
+
+.osd-blind-target-pin--diverged {
+  background: #fbbf24;
+  width: 5px;
+  height: 20px;
+}
+
+.osd-blind-press-ack {
+  color: var(--color-primary);
+  font-weight: 800;
 }
 
 .osd-scale-labels {
@@ -664,7 +894,7 @@ const iconBadgeStyle = computed(() => {
 }
 
 .osd-timer-bar--animating {
-  animation: osd-countdown 2.4s linear forwards;
+  animation: osd-countdown 2s linear forwards;
 }
 
 @keyframes osd-countdown {

@@ -1,18 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import carRouter from '../src/routers/car-route.js';
+import { requireAuth } from '../src/middleware/auth.js';
 
-test('carRouter defines /api/car/route endpoint', () => {
+test('carRouter defines authenticated /api/car/route endpoint', () => {
   assert.ok(carRouter);
   const routes = carRouter.stack.map((layer: any) => layer.route?.path).filter(Boolean);
   assert.ok(routes.includes('/api/car/route'), 'Route /api/car/route should exist');
+  const layer = carRouter.stack.find((l: any) => l.route?.path === '/api/car/route');
+  assert.ok(layer?.route?.stack?.some((s: any) => s.handle === requireAuth), 'Route /api/car/route should use requireAuth');
 });
 
 test('carRouter handles route computation via Express request/response simulation', async () => {
-  // Find route handler
+  // Find route handler (after requireAuth middleware)
   const layer = carRouter.stack.find((l: any) => l.route?.path === '/api/car/route');
   assert.ok(layer, 'Route layer should be found');
-  const handler = layer.route.stack[0].handle;
+  const handler = layer.route.stack[layer.route.stack.length - 1].handle;
 
   // Test 1: Missing coordinates -> 400
   let statusCode = 200;

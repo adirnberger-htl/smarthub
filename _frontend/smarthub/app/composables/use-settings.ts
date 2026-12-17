@@ -1,4 +1,7 @@
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { computed } from 'vue'
+
+// Monotonic sequence shared across useSettings() callers so only the latest save applies server presence
+let globalSettingsSaveSeq = 0
 
 export type AlarmItem = {
   id: string
@@ -28,6 +31,92 @@ export type RoutineItem = {
   alarms: AlarmItem[]
 }
 
+export type PresenceSettings = {
+  version: number
+  enabled: boolean
+  activeDistanceCm: number
+  preWakeDistanceCm: number
+  preWakeAbortMs: number
+  graceSeconds: number
+  cooldownSeconds: number
+  routineWakeEnabled: boolean
+  roiWidth: number
+  roiHeight: number
+  roiOffsetX: number
+  roiOffsetY: number
+  wakeFadeEnabled: boolean
+  wakeFadeDurationMs: number
+  autoBrightnessEnabled: boolean
+  minBrightness: number
+  maxBrightness: number
+  manualBrightness: number
+}
+
+export const DEFAULT_PRESENCE_SETTINGS: Readonly<PresenceSettings> = {
+  version: 0,
+  enabled: true,
+  activeDistanceCm: 200,
+  preWakeDistanceCm: 350,
+  preWakeAbortMs: 2000,
+  graceSeconds: 45,
+  cooldownSeconds: 5,
+  routineWakeEnabled: true,
+  roiWidth: 16,
+  roiHeight: 16,
+  roiOffsetX: 0,
+  roiOffsetY: 0,
+  wakeFadeEnabled: true,
+  wakeFadeDurationMs: 1000,
+  autoBrightnessEnabled: true,
+  minBrightness: 8,
+  maxBrightness: 92,
+  manualBrightness: 45,
+}
+
+function clampPresenceInt(val: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof val === 'number' ? val : Number(val)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(max, Math.max(min, Math.round(num)))
+}
+
+export function mergePresenceSettings(raw: unknown): PresenceSettings {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const activeDistanceCm = clampPresenceInt(src.activeDistanceCm, 30, 350, DEFAULT_PRESENCE_SETTINGS.activeDistanceCm)
+  const preWakeDistanceCm = clampPresenceInt(
+    src.preWakeDistanceCm,
+    activeDistanceCm,
+    400,
+    Math.max(activeDistanceCm, DEFAULT_PRESENCE_SETTINGS.preWakeDistanceCm)
+  )
+  const minBrightness = clampPresenceInt(src.minBrightness, 0, 80, DEFAULT_PRESENCE_SETTINGS.minBrightness)
+  const maxBrightness = clampPresenceInt(
+    src.maxBrightness,
+    minBrightness,
+    100,
+    Math.max(minBrightness, DEFAULT_PRESENCE_SETTINGS.maxBrightness)
+  )
+  return {
+    version: typeof src.version === 'number' && Number.isFinite(src.version) && src.version >= 0 ? Math.floor(src.version) : 0,
+    enabled: typeof src.enabled === 'boolean' ? src.enabled : DEFAULT_PRESENCE_SETTINGS.enabled,
+    activeDistanceCm,
+    preWakeDistanceCm,
+    preWakeAbortMs: clampPresenceInt(src.preWakeAbortMs, 1000, 2500, DEFAULT_PRESENCE_SETTINGS.preWakeAbortMs),
+    graceSeconds: clampPresenceInt(src.graceSeconds, 5, 300, DEFAULT_PRESENCE_SETTINGS.graceSeconds),
+    cooldownSeconds: clampPresenceInt(src.cooldownSeconds, 3, 30, DEFAULT_PRESENCE_SETTINGS.cooldownSeconds),
+    routineWakeEnabled: typeof src.routineWakeEnabled === 'boolean' ? src.routineWakeEnabled : DEFAULT_PRESENCE_SETTINGS.routineWakeEnabled,
+    roiWidth: clampPresenceInt(src.roiWidth, 4, 16, DEFAULT_PRESENCE_SETTINGS.roiWidth),
+    roiHeight: clampPresenceInt(src.roiHeight, 4, 16, DEFAULT_PRESENCE_SETTINGS.roiHeight),
+    roiOffsetX: clampPresenceInt(src.roiOffsetX, -6, 6, DEFAULT_PRESENCE_SETTINGS.roiOffsetX),
+    roiOffsetY: clampPresenceInt(src.roiOffsetY, -6, 6, DEFAULT_PRESENCE_SETTINGS.roiOffsetY),
+    wakeFadeEnabled: typeof src.wakeFadeEnabled === 'boolean' ? src.wakeFadeEnabled : DEFAULT_PRESENCE_SETTINGS.wakeFadeEnabled,
+    wakeFadeDurationMs: clampPresenceInt(src.wakeFadeDurationMs, 0, 2500, DEFAULT_PRESENCE_SETTINGS.wakeFadeDurationMs),
+    autoBrightnessEnabled: typeof src.autoBrightnessEnabled === 'boolean' ? src.autoBrightnessEnabled : DEFAULT_PRESENCE_SETTINGS.autoBrightnessEnabled,
+    minBrightness,
+    maxBrightness,
+    manualBrightness: clampPresenceInt(src.manualBrightness, 0, 100, DEFAULT_PRESENCE_SETTINGS.manualBrightness),
+  }
+}
+
 export type GlobalSettings = {
   clockType: 'digital' | 'analog'
   displaySpeed: 'very-slow' | 'slow' | 'medium' | 'fast' | 'very-fast'
@@ -35,6 +124,7 @@ export type GlobalSettings = {
   theme: 'light' | 'dark' | 'auto'
   themeSchedule?: { light: string; dark: string }
   devOverlayEnabled: boolean
+  presence: PresenceSettings
 }
 
 export type Settings = {
@@ -89,7 +179,14 @@ function routineItemToApi(item: RoutineItem): Record<string, unknown> {
 
 export function useSettings() {
   const state = useState<Settings>('app-settings', () => ({
-    global: { clockType: 'digital', displaySpeed: 'medium', weatherLocation: 'Linz, Austria', theme: 'light', devOverlayEnabled: false },
+    global: {
+      clockType: 'digital',
+      displaySpeed: 'medium',
+      weatherLocation: 'Linz, Austria',
+      theme: 'light',
+      devOverlayEnabled: false,
+      presence: { ...DEFAULT_PRESENCE_SETTINGS },
+    },
     routines: []
   }))
   
@@ -140,7 +237,8 @@ export function useSettings() {
         weatherLocation: (settings as any).weatherLocation || 'Linz, Austria',
         theme: (settings as any).theme || 'light',
         themeSchedule: (settings as any).themeSchedule,
-        devOverlayEnabled: Boolean((settings as any).devOverlayEnabled)
+        devOverlayEnabled: Boolean((settings as any).devOverlayEnabled),
+        presence: mergePresenceSettings((settings as any).presence),
       }
       state.value.routines = routines.map(apiToRoutineItem)
     } catch (e) {
@@ -162,15 +260,23 @@ export function useSettings() {
 
   async function saveGlobalSettings() {
     const { updateSettings } = useSmarthubApi()
+    const saveSeq = ++globalSettingsSaveSeq
     try {
-      await updateSettings({ 
+      const normalizedPresence = mergePresenceSettings(state.value.global.presence)
+      state.value.global.presence = normalizedPresence
+      const saved = await updateSettings({
         clockType: state.value.global.clockType,
         displaySpeed: state.value.global.displaySpeed,
         weatherLocation: state.value.global.weatherLocation,
         theme: state.value.global.theme,
         themeSchedule: state.value.global.themeSchedule,
-        devOverlayEnabled: state.value.global.devOverlayEnabled
+        devOverlayEnabled: state.value.global.devOverlayEnabled,
+        presence: normalizedPresence,
       })
+      // Ignore stale responses: a newer save started while this one was in flight
+      if (saveSeq === globalSettingsSaveSeq && saved && (saved as any).presence) {
+        state.value.global.presence = mergePresenceSettings((saved as any).presence)
+      }
     } catch (e) {
       console.error('Failed to save settings', e)
     }

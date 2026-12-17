@@ -16,31 +16,36 @@ const nowHour = ref(0)
 const nowMinute = ref(0)
 const nowSecond = ref(0)
 
+const dateFormatter = new Intl.DateTimeFormat('en-US', {
+  weekday: 'long',
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+})
+let lastDateKey = ''
+
 function updateClock() {
   const now = new Date()
-  
-  nowHour.value = now.getHours()
-  nowMinute.value = now.getMinutes()
-  nowSecond.value = now.getSeconds()
+  const h = now.getHours()
+  const m = now.getMinutes()
+  const s = now.getSeconds()
+
+  nowHour.value = h
+  nowMinute.value = m
+  nowSecond.value = s
   currentDayOfWeek.value = now.getDay()
 
-  currentTimeStr.value = now.toLocaleTimeString('en-US', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-  
-  const hh = String(now.getHours()).padStart(2, '0')
-  const mm = String(now.getMinutes()).padStart(2, '0')
+  const hh = String(h).padStart(2, '0')
+  const mm = String(m).padStart(2, '0')
+  const ss = String(s).padStart(2, '0')
+  currentTimeStr.value = `${hh}:${mm}:${ss}`
   rawTime.value = `${hh}:${mm}`
-  
-  currentDate.value = now.toLocaleDateString('en-US', {
-    weekday: 'long',
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-  })
+
+  const dateKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`
+  if (dateKey !== lastDateKey) {
+    lastDateKey = dateKey
+    currentDate.value = dateFormatter.format(now)
+  }
 }
 
 

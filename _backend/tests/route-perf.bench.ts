@@ -106,7 +106,10 @@ describe('Route Fetching Logic Performance & Regression Suite', () => {
     warmLoadMs = performance.now() - t0;
 
     const app = express();
-    app.use(busRouter);
+    // Mount the final /api/bus/route handler directly so the benchmark measures
+    // routing cost without session auth (covered by auth tests).
+    const busLayer: any = busRouter.stack.find((l: any) => l.route?.path === '/api/bus/route');
+    app.get('/api/bus/route', busLayer.route.stack[busLayer.route.stack.length - 1].handle);
     server = http.createServer(app);
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address() as { port: number };

@@ -1,6 +1,11 @@
-import { describe, it, before } from 'node:test';
+import { describe, it, before, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { globalCSARouter } from '../src/repo/csa-router.js';
+
+// Pin service day to a weekday inside the bundled 2026 GTFS calendars so the
+// timetable-specific expectations below stay stable after the feeds expire.
+const PINNED_SERVICE_DATE = '20261112';
+const PINNED_NOW = new Date('2026-11-12T12:00:00+01:00');
 
 describe('CSA Comfort and Speed Routing', () => {
   before(async () => {
@@ -45,9 +50,9 @@ describe('CSA Comfort and Speed Routing', () => {
     const latA = 48.2684159;
     const lonA = 14.2517532; // HTL Leonding
     const latB = 48.1492485;
-    const lonB = 14.4264341; // Pfarrfeld 6 Hargelsberg
+    const lonB = 14.4264341; // Hargelsberg
 
-    const routes = globalCSARouter.findReverseRoute(latA, lonA, latB, lonB, '19:00:00');
+    const routes = globalCSARouter.findReverseRoute(latA, lonA, latB, lonB, '19:00:00', PINNED_SERVICE_DATE);
     assert.ok(routes.length > 0, 'Routes should be found');
 
     const topRoute = routes[0];
@@ -76,32 +81,46 @@ describe('CSA Comfort and Speed Routing', () => {
     const lonB = 14.4264341;
 
     // If min_departure_time is 17:35:00, S1 (dep 17:29) is in the past, so next viable route must depart >= 17:35
-    const routes = globalCSARouter.findReverseRoute(latA, lonA, latB, lonB, '19:00:00', undefined, '17:35:00');
+    const routes = globalCSARouter.findReverseRoute(latA, lonA, latB, lonB, '19:00:00', PINNED_SERVICE_DATE, '17:35:00');
     assert.ok(routes.length > 0, 'Should find route');
     assert.ok(routes[0].departure_time >= '17:35:00', `Departure (${routes[0].departure_time}) must be >= 17:35:00`);
   });
 
-  it('HTTP endpoint GET /api/bus/route returns the comfort and speed optimized route', async () => {
-    const express = (await import('express')).default;
+  it('GET /api/bus/route handler returns the comfort and speed optimized route', async () => {
     const busRouter = (await import('../src/routers/bus-route.js')).default;
-    const app = express();
-    app.use(busRouter);
+    const layer: any = busRouter.stack.find((l: any) => l.route?.path === '/api/bus/route');
+    assert.ok(layer, 'Route layer should exist');
+    // Invoke the final handler directly (auth middleware is covered elsewhere).
+    const handler = layer.route.stack[layer.route.stack.length - 1].handle;
 
-    let server: any;
+    let statusCode = 200;
+    let data: any = null;
+    const req: any = {
+      query: {
+        lat_a: '48.2684159',
+        lon_a: '14.2517532',
+        lat_b: '48.1492485',
+        lon_b: '14.4264341',
+        arrival_time: '19:00:00',
+        max_transfers: '2'
+      }
+    };
+    const res: any = {
+      status(code: number) { statusCode = code; return this; },
+      json(body: any) { data = body; return this; },
+      set() { return this; }
+    };
+
+    mock.timers.enable({ apis: ['Date'], now: PINNED_NOW });
     try {
-      await new Promise<void>((resolve) => {
-        server = app.listen(0, () => resolve());
-      });
-      const port = server.address().port;
-      const url = `http://localhost:${port}/api/bus/route?lat_a=48.2684159&lon_a=14.2517532&lat_b=48.1492485&lon_b=14.4264341&arrival_time=19:00:00&max_transfers=2`;
-      const res = await fetch(url);
-      assert.equal(res.status, 200);
-      const data: any = await res.json();
-      assert.ok(Array.isArray(data) && data.length > 0, 'Should return route array');
-      assert.ok(data[0].legs.some((l: any) => l.route_short_name === 'S1'), 'Primary route should use S1 train');
-      assert.ok(data[0].total_duration_minutes < 75, 'Duration should be under 75m');
+      await handler(req, res);
     } finally {
-      if (server) server.close();
+      mock.timers.reset();
     }
+
+    assert.equal(statusCode, 200);
+    assert.ok(Array.isArray(data) && data.length > 0, 'Should return route array');
+    assert.ok(data[0].legs.some((l: any) => l.route_short_name === 'S1'), 'Primary route should use S1 train');
+    assert.ok(data[0].total_duration_minutes < 75, 'Duration should be under 75m');
   });
 });

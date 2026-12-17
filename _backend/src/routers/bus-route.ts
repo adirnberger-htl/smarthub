@@ -1,4 +1,5 @@
 import {Router, Request, Response} from 'express';
+import { requireAuth } from '../middleware/auth.js';
 import {parseCoordinatePair, validateTimeFormat, validateMaxTransfers} from '../utils/validation.js';
 import { globalCSARouter } from '../repo/csa-router.js';
 
@@ -22,7 +23,7 @@ router.get('/api/bus/test', async (req: Request, res: Response) => {
 
 // Route finding endpoint
 // GET /api/bus/route?lat_a=48.30&lon_a=14.28&lat_b=48.25&lon_b=14.32&departure_time=08:30:00&max_transfers=2
-router.get('/api/bus/route', async (req: Request, res: Response) => {
+router.get('/api/bus/route', requireAuth, async (req: Request, res: Response) => {
     try {
         const { lat_a, lon_a, lat_b, lon_b, departure_time, arrival_time, min_departure_time, max_transfers } = req.query;
 

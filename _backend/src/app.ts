@@ -1,5 +1,9 @@
 import * as dotenv from 'dotenv';
+dotenv.config();
 dotenv.config({ path: '../.env' });
+
+import { installDevLogCapture } from './services/dev-log-buffer.js';
+installDevLogCapture();
 
 import express from 'express';
 import cors from 'cors';
@@ -28,7 +32,7 @@ app.use(cors({
             return callback(null, true);
         }
         // Allow private network IPs (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-        if (/^https?:\/\/(192\.168|10\.|172\.(1[6-9]|2\d|3[01]))\.[\.\d]+(:\d+)?$/.test(origin)) {
+        if (/^https?:\/\/(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(origin)) {
             return callback(null, true);
         }
         // Allow custom origins from env
@@ -44,6 +48,9 @@ app.use(cors({
 app.use(express.json());
 app.use(cookieParser());
 app.use((req, res, next) => {
+    if (req.path === '/api/dev/logs' || req.path === '/api/dev/tof') {
+        return next();
+    }
     console.log(`[REQUEST] ${req.method} ${req.url} - Cookies: ${JSON.stringify(req.cookies || {})} - Header Cookie: ${req.headers.cookie || 'none'}`);
     res.on('finish', () => {
         console.log(`[RESPONSE] ${req.method} ${req.url} -> ${res.statusCode}`);
