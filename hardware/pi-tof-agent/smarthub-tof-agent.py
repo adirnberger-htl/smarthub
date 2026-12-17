@@ -1155,7 +1155,9 @@ class BrightnessFader:
                 return None
             self.wake_mode = "settled"
             self._last_step_at = now
-            if self.target_brightness is not None and self.target_brightness != self.current_brightness:
+            # Always re-apply after a power cycle: the panel boots at its own
+            # default brightness, so the cached pre-sleep value is stale.
+            if self.target_brightness is not None:
                 return self.target_brightness
             return None
 
@@ -1239,7 +1241,7 @@ def run_agent() -> int:
         stream=sys.stdout,
     )
 
-    backend_url = os.environ.get("BACKEND_URL", "http://10.42.0.25").strip().rstrip("/")
+    backend_url = os.environ.get("BACKEND_URL", "http://localhost:3000").strip().rstrip("/")
     endpoint_url = f"{backend_url}/api/dev/tof"
     token = os.environ.get("TOF_AGENT_TOKEN", "").strip()
     gpio_pin = parse_int_env("GPIO_PIN", 17, minimum=0)
@@ -1582,11 +1584,20 @@ def run_agent() -> int:
                             new_desired = sm.apply_command(action, now=post_now)
                             last_state = sm.state
                             if action[0] == "manual":
-                                apply_display_power(
-                                    new_desired,
-                                    post_now,
-                                    f"Applied MANUAL command #{last_applied_command_id}:",
-                                )
+                                try:
+                                    apply_display_power(
+                                        new_desired,
+                                        post_now,
+                                        f"Applied MANUAL command #{last_applied_command_id}:",
+                                    )
+                                except Exception as gpio_exc:
+                                    # Local GPIO failure must not be reported as backend outage.
+                                    LOG.error(
+                                        "Failed to apply MANUAL command #%d to GPIO %d: %s",
+                                        last_applied_command_id,
+                                        gpio_pin,
+                                        gpio_exc,
+                                    )
                             else:
                                 LOG.info(
                                     "Applied AUTO command #%d: resumed automatic presence control (state=%s)",

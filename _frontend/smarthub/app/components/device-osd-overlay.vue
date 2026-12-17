@@ -227,6 +227,7 @@ const timerBarActive = ref(false)
 const syncFlashActive = ref(false)
 let syncFlashTimer: ReturnType<typeof setTimeout> | null = null
 let timerRafId: number | null = null
+let syncFlashRafId: number | null = null
 
 // Freeze Blind3dViewport props while OSD is hidden so background KNX SSE ticks do 0 SVG work
 const frozenViewport = shallowRef({
@@ -305,7 +306,9 @@ watch(
     if (pulse <= 0) return
     if (syncFlashTimer) clearTimeout(syncFlashTimer)
     syncFlashActive.value = false
-    requestAnimationFrame(() => {
+    if (syncFlashRafId !== null) cancelAnimationFrame(syncFlashRafId)
+    syncFlashRafId = requestAnimationFrame(() => {
+      syncFlashRafId = null
       syncFlashActive.value = true
       syncFlashTimer = setTimeout(() => {
         syncFlashTimer = null
@@ -322,6 +325,10 @@ onMounted(() => {
 onUnmounted(() => {
   if (syncFlashTimer) clearTimeout(syncFlashTimer)
   if (timerRafId !== null) cancelAnimationFrame(timerRafId)
+  if (syncFlashRafId !== null) {
+    cancelAnimationFrame(syncFlashRafId)
+    syncFlashRafId = null
+  }
   destroyDeviceOsd()
 })
 

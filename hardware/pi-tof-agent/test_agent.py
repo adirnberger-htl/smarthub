@@ -441,6 +441,21 @@ class TestSmartHubTofAgent(unittest.TestCase):
         self.assertEqual(fader.wake_mode, "settled")
         self.assertFalse(fader.is_animating(now=13.50))
 
+    def test_brightness_fader_wake_direct_reapplies_unchanged_target_after_power_cycle(self):
+        fader = agent.BrightnessFader(initial_display_on=True, initial_brightness=55, now=0.0)
+        fader.on_display_power_change(False, False, 0, now=1.0)
+        fader.on_display_power_change(True, False, 0, now=2.0)
+        self.assertEqual(fader.wake_mode, "wake_direct")
+        # Panel boots at its own default after 12V cycle; even if the target equals the
+        # cached pre-sleep value, the fader must re-emit it once the direct-wake delay passes.
+        result = None
+        for step in range(1, 60):
+            result = fader.tick(now=2.0 + step * 0.1, target_brightness=55, wake_fade_enabled=False, wake_fade_duration_ms=0)
+            if result is not None:
+                break
+        self.assertEqual(result, 55)
+        self.assertEqual(fader.wake_mode, "settled")
+
     def test_brightness_fader_cancels_on_pre_wake_abort_before_235s(self):
         fader = agent.BrightnessFader(initial_display_on=False, initial_brightness=0, now=0.0)
         fader.on_display_power_change(True, True, 1000, now=10.0)

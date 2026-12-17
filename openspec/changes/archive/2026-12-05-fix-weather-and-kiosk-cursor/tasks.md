@@ -16,5 +16,5 @@
 
 ## 4. Pi Kiosk Integration & Verification
 
-- [x] 4.1 Update `/etc/default/smarthub-kiosk` on the Pi (`ssh smarthub`) to `KIOSK_URL="http://localhost:3000?kiosk=1"`, restart `smarthub-kiosk`, and verify `systemctl is-active smarthub-kiosk` returns `active` and `curl -s "http://localhost:3000/api/weather/forecast?place=Linz,+Austria"` from the Pi returns a non-empty `forecasts` array starting at the current hour.
+- [x] 4.1 Update `/etc/default/smarthub-kiosk` on the Pi (`ssh <pi-host>`) to `KIOSK_URL="http://localhost:3000?kiosk=1"`, restart `smarthub-kiosk`, and verify `systemctl is-active smarthub-kiosk` returns `active` and `curl -s "http://localhost:3000/api/weather/forecast?place=Linz,+Austria"` from the Pi returns a non-empty `forecasts` array starting at the current hour.
 - [x] 4.2 Update `docs/hardware-setup.md` with the new `?kiosk=1` URL in `/etc/default/smarthub-kiosk` and confirm `git check-ignore docs/hardware-setup.md` still ignores it.

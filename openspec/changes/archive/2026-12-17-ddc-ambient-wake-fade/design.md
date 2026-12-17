@@ -64,5 +64,5 @@ See `proposal.md` for motivation and empirical hardware test findings on `LH-F25
 1. Implement `_backend/src/services/ambient-brightness.ts`, extend `presence-config.ts`, `tof-service.ts`, `dev.ts`, and `dev-status.test.ts`.
 2. Update frontend `use-settings.ts`, `use-smarthub-api.ts`, `settings.vue` (additive inside `Presence & Auto-Wake`), and `dev-status-overlay.vue`.
 3. Upgrade `hardware/pi-tof-agent/smarthub-tof-agent.py` + `test_agent.py` + `docs/presence-and-backlight-setup.md`.
-4. Deploy to Proxmox `CT 100` (`smarthub-ct`) and `smarthub` Pi, then verify live wake fade-in, KNX light/blind ambient updates in Dev HUD, and Settings persistence.
+4. Deploy to the SmartHub server and `smarthub` Pi, then verify live wake fade-in, KNX light/blind ambient updates in Dev HUD, and Settings persistence.
 5. Rollback: disable `wakeFadeEnabled` / `autoBrightnessEnabled` in Settings (or revert branch); no DB migration to undo.

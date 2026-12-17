@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { useRuntimeConfig } from '#app'
 import {
   useSettings,
   DEFAULT_PRESENCE_SETTINGS,
@@ -199,32 +198,16 @@ function toggleDay(item: any, dayIndex: number) {
 
 const daysOfWeek = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
 
-const googleConnected = ref(false)
-const googleEmail = ref<string | null>(null)
 const userEmail = ref<string | null>(null)
 const statusMessage = ref('')
-const loadingStatus = ref(true)
 
-const config = useRuntimeConfig()
-const apiBase = String(config.public.apiBaseUrl || '').replace(/\/$/, '')
-
-const refreshGoogleStatus = async () => {
-  loadingStatus.value = true
+const refreshAccountStatus = async () => {
   try {
     const me = await fetchMe()
     userEmail.value = me.user?.email ?? null
-    googleConnected.value = me.googleConnected
-    googleEmail.value = me.googleEmail
   } catch {
     statusMessage.value = 'Could not load status'
-  } finally {
-    loadingStatus.value = false
   }
-}
-
-const connectGoogle = () => {
-  statusMessage.value = ''
-  window.location.href = `${apiBase}/api/auth/google/connect`
 }
 
 const handleLogout = async () => {
@@ -515,10 +498,7 @@ function onKeydown(e: KeyboardEvent) {
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown)
-  await refreshGoogleStatus()
-  if (route.query.google === 'connected') {
-    statusMessage.value = 'Google account connected'
-  }
+  await refreshAccountStatus()
 })
 
 onBeforeUnmount(() => {

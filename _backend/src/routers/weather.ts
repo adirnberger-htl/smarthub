@@ -1,11 +1,12 @@
 import { Router, Request, Response } from 'express';
+import { requireAuth } from '../middleware/auth.js';
 import { fetchWeatherForecast } from '../repo/weather-repo.js';
 import { geocodePlace } from '../repo/places-repo.js';
 import { parseCoordinates } from '../utils/validation.js';
 
 const router = Router();
 
-router.get('/api/weather/forecast', async (req: Request, res: Response) => {
+router.get('/api/weather/forecast', requireAuth, async (req: Request, res: Response) => {
   try {
     let lat: number;
     let lon: number;

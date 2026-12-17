@@ -1190,7 +1190,7 @@ test('KnxService filters self-originated multicast loopback indications and sync
     networkCheckIntervalMs: 0,
     startupReadIntervalMs: 60000,
     physAddr: '1.2.6',
-    resolveLocalIp: () => '10.42.0.25',
+    resolveLocalIp: () => '192.0.2.25',
     createClient: (options) => {
       const emitter = new EventEmitter() as any;
       emitter._options = options;
@@ -1314,7 +1314,7 @@ test('DeviceService multi-step blindAction and legacy slatAngle (zero-delta no-o
     networkCheckIntervalMs: 0,
     startupReadIntervalMs: 60000,
     stepDelayMs: 0,
-    resolveLocalIp: () => '10.42.0.25',
+    resolveLocalIp: () => '192.0.2.25',
     createClient: (options) => {
       const emitter = new EventEmitter() as any;
       emitter._options = options;
@@ -1407,7 +1407,7 @@ test('KNX desk-light uses DPT 5.004 raw 0..100 encoding, omits trailing switchGA
   const knx = new KnxService({
     networkCheckIntervalMs: 0,
     startupReadIntervalMs: 60000,
-    resolveLocalIp: () => '10.42.0.25',
+    resolveLocalIp: () => '192.0.2.25',
     createClient: (options) => {
       const emitter = new EventEmitter() as any;
       emitter._options = options;

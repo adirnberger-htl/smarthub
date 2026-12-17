@@ -1,10 +1,11 @@
 import { Router, Request, Response } from 'express';
+import { requireAuth } from '../middleware/auth.js';
 import { geocodePlace, autocompletePlace } from '../repo/places-repo.js';
 import { validateRequiredString } from '../utils/validation.js';
 
 const router = Router();
 
-router.get('/api/places/geocode', async (req: Request, res: Response) => {
+router.get('/api/places/geocode', requireAuth, async (req: Request, res: Response) => {
   try {
     const placeResult = validateRequiredString(req.query.place as string, 'place');
     if (!placeResult.valid) {
@@ -47,7 +48,7 @@ router.get('/api/places/geocode', async (req: Request, res: Response) => {
   }
 });
 
-router.get('/api/places/autocomplete', async (req: Request, res: Response) => {
+router.get('/api/places/autocomplete', requireAuth, async (req: Request, res: Response) => {
   try {
     const qResult = validateRequiredString(req.query.q as string, 'q');
     if (!qResult.valid) {

@@ -2,7 +2,7 @@
 
 ## Context
 
-See `proposal.md` for live KNX bus capture evidence from `smarthub-ct`. Captured raw telegrams from actuator `1.2.2`:
+See `proposal.md` for live KNX bus capture evidence from the SmartHub server. Captured raw telegrams from actuator `1.2.2`:
 - `0/1/70` (`blind-west` height): `0x1CE2` → KNX `DPT 9` = `100.00%` (old `UInt16BE / 65535 * 100` gave `11%`)
 - `0/1/71` (`blind-west` slat): `0x1CE2` → KNX `DPT 9` = `100.00%` (old gave `11%`; `~45%` gave `7%`)
 - `0/1/64` (`blind-south` height): `0x1CE2` → KNX `DPT 9` = `100.00%` (old gave `11%`)
@@ -56,4 +56,4 @@ Additionally, firing all 4 `c.read()` calls with 0 ms delay caused `1.2.2` to an
 
 1. Update `_backend` (`knx-repo.ts`, `knx-service.ts`, `device-repo.ts`, `device-service.ts`, unit tests).
 2. Update `_frontend` (`use-smarthub-api.ts`, `use-device-osd.ts`), run typecheck + build.
-3. Deploy to Proxmox `CT 100` (`smarthub-ct`), verify `GET /api/devices` reports accurate `DPT 9` blind percentages (`100%` instead of `11%`) and accurate `ambient.effectiveLux` blind openness, and test OSD blind knob stepping + `up`/`down` cleanly.
+3. Deploy to the SmartHub server, verify `GET /api/devices` reports accurate `DPT 9` blind percentages (`100%` instead of `11%`) and accurate `ambient.effectiveLux` blind openness, and test OSD blind knob stepping + `up`/`down` cleanly.

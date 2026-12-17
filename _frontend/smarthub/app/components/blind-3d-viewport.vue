@@ -264,10 +264,10 @@ const luxNorm = computed(() => {
 
 // Flat, zero-gradient theme-aware palette (fast on Pi 2B VC4, crisp in Light & Dark themes)
 const outBgColor = computed(() => {
-  if (!isDay.value) return 'var(--blind-vp-sky-night)'
-  if (props.environment?.raining) return 'var(--blind-vp-sky-rain)'
-  if (isGoldenHour.value) return 'var(--blind-vp-sky-golden)'
-  return 'var(--blind-vp-sky-day)'
+  if (!isDay.value) return 'var(--blind-vp-out-night)'
+  if (props.environment?.raining) return 'var(--blind-vp-out-rain)'
+  if (isGoldenHour.value) return 'var(--blind-vp-out-golden)'
+  return 'var(--blind-vp-out-day)'
 })
 
 const inBgColor = computed(() => {
@@ -275,7 +275,7 @@ const inBgColor = computed(() => {
     ceilingLightOn.value ||
     deskLightLevel.value > 0.25 ||
     (isDay.value && lightTransmission.value > 0.45)
-  return lit ? 'var(--blind-vp-room-lit)' : 'var(--blind-vp-room-dim)'
+  return lit ? 'var(--blind-vp-in-lit)' : 'var(--blind-vp-in-dark)'
 })
 
 const structureColor = 'var(--blind-vp-structure)'

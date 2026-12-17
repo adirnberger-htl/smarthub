@@ -18,5 +18,5 @@
 
 ## 4. Live Deployment & Hardware Verification
 
-- [x] 4.1 Deploy updated `_backend` and `_frontend` to Proxmox `CT 100` (`smarthub-ct`) and install updated `smarthub-tof-agent.py` on `smarthub` Pi (`sudo systemctl restart smarthub-tof-agent`); verify `GET /api/dev/tof/stream` emits live `currentBrightness`, `targetBrightness`, and `ambient` (`daylightScore`, `artificialScore`, `effectiveLux`).
+- [x] 4.1 Deploy updated `_backend` and `_frontend` to the SmartHub server and install updated `smarthub-tof-agent.py` on `smarthub` Pi (`sudo systemctl restart smarthub-tof-agent`); verify `GET /api/dev/tof/stream` emits live `currentBrightness`, `targetBrightness`, and `ambient` (`daylightScore`, `artificialScore`, `effectiveLux`).
 - [x] 4.2 Verify live hardware behavior end-to-end: confirm wake from `MANUAL OFF` (4s) -> `AUTO` boots dark at `Brightness=0` and smoothly fades up to `targetBrightness` without jumpscare or OSD bar, confirm changing brightness settings via `PUT /api/settings` glides physical backlight brightness live, restore clean defaults (`autoBrightnessEnabled: true`, `wakeFadeEnabled: true`, `minBrightness: 8`, `maxBrightness: 92`), and leave kiosk display ON at `1920x1080`.

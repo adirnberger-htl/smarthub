@@ -31,4 +31,4 @@ Live hardware testing on the Raspberry Pi 2B kiosk (`smarthub`) and `KZ West` KN
 - **Backend**: `_backend/src/repo/knx-repo.ts`, `_backend/src/services/knx-service.ts`, `_backend/src/services/device-service.ts`, and `_backend/tests/dev-status.test.ts`.
 - **Frontend**: `_frontend/smarthub/app/components/blind-3d-viewport.vue`, `_frontend/smarthub/app/components/device-osd-overlay.vue`, `_frontend/smarthub/app/composables/use-device-osd.ts`, `_frontend/smarthub/app/utils/blind-button-controller.ts`, `_frontend/smarthub/app/pages/settings.vue`, `_frontend/smarthub/app/assets/css/theme.css`, and `_frontend/smarthub/tests/blind-osd-controller.test.ts`.
 - **Pi Agent**: `hardware/pi-tof-agent/smarthub-tof-agent.py` and `hardware/pi-tof-agent/test_agent.py`.
-- **Deployment**: Rebuild/restart `smarthub-ct` (`backend` + `frontend` containers) and deploy/restart `smarthub-tof-agent.service` + `smarthub-kiosk.service` on `smarthub` Pi.
+- **Deployment**: Rebuild/restart the SmartHub server (`backend` + `frontend` containers) and deploy/restart `smarthub-tof-agent.service` + `smarthub-kiosk.service` on `smarthub` Pi.

@@ -10,4 +10,4 @@
 
 ## 3. Deploy & Verify Live Settings UI
 
-- [x] 3.1 Deploy updated `_frontend` to Proxmox `CT 100` (`smarthub-ct:/opt/smarthub/`) via rsync + `docker compose up -d --build smarthub_frontend` (preserving `db/`, `data/`, `.env`), and verify `http://10.42.0.25/settings` serves HTTP 200 cleanly with the updated production bundle.
+- [x] 3.1 Deploy updated `_frontend` to the SmartHub server (`<deploy-dir>`) via rsync + `docker compose up -d --build smarthub_frontend` (preserving `db/`, `data/`, `.env`), and verify `http://<backend-host>/settings` serves HTTP 200 cleanly with the updated production bundle.

@@ -11,4 +11,4 @@
 
 ## 3. Live Deployment & Hardware Verification
 
-- [x] 3.1 Deploy updated `_backend` and `_frontend` to Proxmox `CT 100` (`smarthub-ct:/opt/smarthub/`) via rsync + `docker compose up -d --build` (preserving `db/`, `data/`, `.env`), then verify live `GET http://10.42.0.25/api/devices` decodes `blind-west`, `blind-south`, and `blinds-all` accurately (`100%` for `0x1CE2` instead of `11%`) and `GET /api/dev/status` reflects accurate ambient blind openness (`effectiveLux` drops to `0` when blinds are 100% closed).
+- [x] 3.1 Deploy updated `_backend` and `_frontend` to the SmartHub server (`<deploy-dir>`) via rsync + `docker compose up -d --build` (preserving `db/`, `data/`, `.env`), then verify live `GET http://<backend-host>/api/devices` decodes `blind-west`, `blind-south`, and `blinds-all` accurately (`100%` for `0x1CE2` instead of `11%`) and `GET /api/dev/status` reflects accurate ambient blind openness (`effectiveLux` drops to `0` when blinds are 100% closed).

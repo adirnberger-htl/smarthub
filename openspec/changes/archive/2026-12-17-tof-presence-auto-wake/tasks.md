@@ -18,5 +18,5 @@
 
 ## 4. Live Deployment & End-to-End Hardware Verification
 
-- [x] 4.1 Deploy updated `_backend` and `_frontend` to Proxmox `CT 100` (`smarthub-ct`) and install updated `smarthub-tof-agent.py` on `smarthub` Pi (`sudo systemctl restart smarthub-tof-agent`); verify `smarthub_backend`, `smarthub_frontend`, and `smarthub-tof-agent` are healthy and streaming live state (`mode`, `state`, `config`, `routineActive`) over `http://10.42.0.25/api/dev/tof/stream`.
+- [x] 4.1 Deploy updated `_backend` and `_frontend` to the SmartHub server and install updated `smarthub-tof-agent.py` on `smarthub` Pi (`sudo systemctl restart smarthub-tof-agent`); verify `smarthub_backend`, `smarthub_frontend`, and `smarthub-tof-agent` are healthy and streaming live state (`mode`, `state`, `config`, `routineActive`) over `http://<backend-host>/api/dev/tof/stream`.
 - [x] 4.2 Verify end-to-end live hardware flows: edit a presence threshold / ROI setting via `PUT /api/settings` and confirm Pi applies & caches it within ~2s, verify `POST /api/dev/tof/display` `{"on":false}` enters `MANUAL` hold and `{"mode":"auto"}` resumes automatic presence control, confirm `GRACE -> COOLDOWN -> SLEEPING` and presence wake transitions work cleanly without display flicker, and leave the kiosk display ON (`ACTIVE`/`GRACE`) with default settings restored.

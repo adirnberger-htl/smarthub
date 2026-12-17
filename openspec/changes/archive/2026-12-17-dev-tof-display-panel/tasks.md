@@ -17,5 +17,5 @@
 
 ## 4. Live Deployment & End-to-End Hardware Verification
 
-- [x] 4.1 Provision a shared `TOF_AGENT_TOKEN` in `_backend/.env` (dev), `/opt/smarthub/.env` (Proxmox `CT 100`), and `/etc/default/smarthub-tof-agent` (`chmod 600` on `smarthub` Pi), deploy updated backend/frontend to `CT 100` (or verify against local dev stack), and install/enable `smarthub-tof-agent.service` on `smarthub` Pi; verify `systemctl status smarthub-tof-agent` is active and receiving HTTP 200 responses.
+- [x] 4.1 Provision a shared `TOF_AGENT_TOKEN` in `_backend/.env` (dev), server `.env` (the SmartHub server), and `/etc/default/smarthub-tof-agent` (`chmod 600` on `smarthub` Pi), deploy updated backend/frontend to the SmartHub server (or verify against local dev stack), and install/enable `smarthub-tof-agent.service` on `smarthub` Pi; verify `systemctl status smarthub-tof-agent` is active and receiving HTTP 200 responses.
 - [x] 4.2 Verify end-to-end live behavior with dev mode enabled: live `VL53L1X` distance updates smoothly in the `TOF & DISPLAY` HUD card on both Pi kiosk and laptop browser, clicking `DISPLAY: OFF` turns the screen off silently within ~200 ms, clicking `DISPLAY: ON` turns it back on in crisp `1920x1080`, and rebooting the Pi powers the display ON automatically by default.

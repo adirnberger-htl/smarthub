@@ -223,9 +223,7 @@ interface ServiceStatusResponse {
   timestamp: string
 }
 
-import { ApiError, toApiError, type ApiErrorKind } from '../utils/api-error'
-
-export { ApiError, toApiError, type ApiErrorKind }
+import { toApiError } from '../utils/api-error'
 
 type QueryValue = string | number
 

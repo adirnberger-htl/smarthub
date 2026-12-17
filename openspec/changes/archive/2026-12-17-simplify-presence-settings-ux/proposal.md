@@ -33,4 +33,4 @@ The `Presence & Auto-Wake (ToF)` card in Settings currently exposes 14 raw hardw
 
 - **Frontend (`_frontend/smarthub`):** Purely scoped to `_frontend/smarthub/app/pages/settings.vue` (and optional small pure helper/presets module for clean unit testing), preserving all existing `PresenceSettings` persistence and unrelated Settings redesign changes.
 - **Backend / Pi:** Zero changes; existing `presence-config.ts` and `smarthub-tof-agent.py` receive the exact same validated `PresenceConfig` JSON.
-- **Live Systems:** Rebuild/deploy `_frontend` to Proxmox `CT 100` (`smarthub-ct`) and verify simple view, preset auto-coupling, expandable drawers, and live persistence.
+- **Live Systems:** Rebuild/deploy `_frontend` to the SmartHub server and verify simple view, preset auto-coupling, expandable drawers, and live persistence.

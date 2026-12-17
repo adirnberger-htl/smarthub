@@ -100,5 +100,5 @@ See `proposal.md` for motivation and empirical hardware test results. Key existi
 1. Implement backend `presence-config.ts`, `tof-service.ts`, `dev.ts`, `settings.ts`, and unit tests.
 2. Implement frontend types (`use-settings.ts`, `use-smarthub-api.ts`), Settings card (`settings.vue`), and upgraded `TOF & DISPLAY` HUD (`dev-status-overlay.vue`).
 3. Upgrade Pi `smarthub-tof-agent.py` + `test_agent.py` + docs (`docs/presence-and-backlight-setup.md`).
-4. Deploy backend/frontend to Proxmox `CT 100` (`smarthub-ct`) and updated agent to `smarthub` Pi, then verify Settings persistence, live ROI change, pre-wake abort, grace-to-sleep, routine wake, and `MANUAL`/`AUTO` switching.
+4. Deploy backend/frontend to the SmartHub server and updated agent to `smarthub` Pi, then verify Settings persistence, live ROI change, pre-wake abort, grace-to-sleep, routine wake, and `MANUAL`/`AUTO` switching.
 5. Rollback: set `Auto-Wake Enabled = false` in Settings (or revert branch/agent file); no DB migration to undo.

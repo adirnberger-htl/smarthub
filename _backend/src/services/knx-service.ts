@@ -412,7 +412,7 @@ export class KnxService extends EventEmitter {
       const shouldBeOn = !turningOff;
       const dimValue = turningOff ? 0 : clamped;
 
-      if (this.enabled && (this.client || this.needsRebind)) {
+      if (this.enabled && (this.client || this.needsRebind || this.reconnecting)) {
         await this.enqueueCommand(async () => {
           await this.writeTelegram(device.dimGA!, dimValue, '5.004');
           if (turningOff) {
@@ -431,7 +431,7 @@ export class KnxService extends EventEmitter {
 
     if (payload.on !== undefined) {
       const onVal = Boolean(payload.on);
-      if (this.enabled && (this.client || this.needsRebind)) {
+      if (this.enabled && (this.client || this.needsRebind || this.reconnecting)) {
         await this.enqueueCommand(async () => {
           await this.writeTelegram(device.switchGA, onVal, '1.001');
           if (device.altSwitchGA) {
@@ -469,7 +469,7 @@ export class KnxService extends EventEmitter {
       ? Math.max(1, Math.min(10, Math.round(Number.isFinite(steps) ? steps : 1)))
       : 1;
 
-    if (this.enabled && (this.client || this.needsRebind)) {
+    if (this.enabled && (this.client || this.needsRebind || this.reconnecting)) {
       await this.enqueueCommand(async () => {
         for (let i = 0; i < pulseCount; i++) {
           await this.writeTelegram(targetGA, bitValue, dpt);

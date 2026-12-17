@@ -1,4 +1,7 @@
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { computed } from 'vue'
+
+// Monotonic sequence shared across useSettings() callers so only the latest save applies server presence
+let globalSettingsSaveSeq = 0
 
 export type AlarmItem = {
   id: string
@@ -257,6 +260,7 @@ export function useSettings() {
 
   async function saveGlobalSettings() {
     const { updateSettings } = useSmarthubApi()
+    const saveSeq = ++globalSettingsSaveSeq
     try {
       const normalizedPresence = mergePresenceSettings(state.value.global.presence)
       state.value.global.presence = normalizedPresence
@@ -269,7 +273,8 @@ export function useSettings() {
         devOverlayEnabled: state.value.global.devOverlayEnabled,
         presence: normalizedPresence,
       })
-      if (saved && (saved as any).presence) {
+      // Ignore stale responses: a newer save started while this one was in flight
+      if (saveSeq === globalSettingsSaveSeq && saved && (saved as any).presence) {
         state.value.global.presence = mergePresenceSettings((saved as any).presence)
       }
     } catch (e) {

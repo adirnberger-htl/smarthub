@@ -288,6 +288,8 @@ let blindReconcileTimer: ReturnType<typeof setTimeout> | null = null
 let blindAwaitingReconcile = false
 let blindExtremeRetries = 0
 let blindExtremeNudgeInFlight = false
+// Set by destroyDeviceOsd so late async callbacks (nudge .finally, POST replies) stay inert until re-init
+let osdDestroyed = false
 const BLIND_RECONCILE_AFTER_SSE_MS = 750
 const BLIND_RECONCILE_FALLBACK_MS = 1400
 
@@ -522,11 +524,23 @@ export function useDeviceOsd() {
   }
 
   function applySingleDeviceState(dev: SmartDeviceDTO) {
-    state.value.devices[dev.id] = dev
+    if (osdDestroyed) return
     const throttleEntry = knobThrottleState.get(dev.id)
     const lightSettling =
       Boolean(throttleEntry?.pendingCmd || throttleEntry?.timer) ||
       Date.now() - (lastLightDispatchAt.get(dev.id) ?? 0) < LIGHT_SETTLE_GUARD_MS
+
+    const existing = state.value.devices[dev.id]
+    if (lightSettling && existing && (dev.id === 'room-leds' || dev.id === 'desk-light')) {
+      // Out-of-order replies during rapid knob turns must not clobber optimistic light values
+      const optimistic: Partial<SmartDeviceDTO['state']> = {}
+      if (existing.state.on !== undefined) optimistic.on = existing.state.on
+      if (existing.state.brightness !== undefined) optimistic.brightness = existing.state.brightness
+      if (existing.state.rgb !== undefined) optimistic.rgb = existing.state.rgb
+      state.value.devices[dev.id] = { ...dev, state: { ...dev.state, ...optimistic } }
+    } else {
+      state.value.devices[dev.id] = dev
+    }
 
     if (dev.id === 'room-leds') {
       if (!lightSettling) {
@@ -589,6 +603,7 @@ export function useDeviceOsd() {
           .catch(() => {})
           .finally(() => {
             blindExtremeNudgeInFlight = false
+            if (osdDestroyed) return
             if (blindAwaitingReconcile && !blindButtonController?.isBusy()) {
               scheduleBlindTargetReconcile(BLIND_RECONCILE_FALLBACK_MS)
             }
@@ -1260,7 +1275,9 @@ export function useDeviceOsd() {
 
     if (state.value.learningAction) {
       e.preventDefault()
-      e.stopPropagation()
+      // Listener is registered in the capture phase on window, so it runs before any
+      // bubble-phase window listeners (e.g. settings.vue Escape-to-go-back); stop them all.
+      e.stopImmediatePropagation()
       if (e.code !== 'Escape') {
         setKeyBinding(state.value.learningAction, e.code)
       }
@@ -1386,10 +1403,12 @@ export function useDeviceOsd() {
 
   function initDeviceOsd() {
     if (!import.meta.client) return
+    osdDestroyed = false
     loadPersistedPreferences()
 
     if (!listenerAttached) {
-      window.addEventListener('keydown', handleKeyDown, { passive: false })
+      // Capture phase guarantees this runs before page-level bubble listeners regardless of mount order
+      window.addEventListener('keydown', handleKeyDown, { passive: false, capture: true })
       window.addEventListener('keyup', handleKeyUp, { passive: false })
       window.addEventListener('blur', handleWindowBlur)
       listenerAttached = true
@@ -1412,12 +1431,17 @@ export function useDeviceOsd() {
 
   function destroyDeviceOsd() {
     flushPendingKnobCommands()
+    osdDestroyed = true
     clearBlindReconcileTimer()
+    blindAwaitingReconcile = false
+    blindExtremeRetries = 0
+    pendingSseDevices.clear()
+    pendingSseEnv = null
     blindButtonController?.cancelAll()
     blindButtonController = null
     if (!import.meta.client) return
     if (listenerAttached) {
-      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('keydown', handleKeyDown, { capture: true })
       window.removeEventListener('keyup', handleKeyUp)
       window.removeEventListener('blur', handleWindowBlur)
       listenerAttached = false
@@ -1437,6 +1461,10 @@ export function useDeviceOsd() {
     if (eventSource) {
       eventSource.close()
       eventSource = null
+    }
+    if (sseFlushRafId !== null) {
+      cancelAnimationFrame(sseFlushRafId)
+      sseFlushRafId = null
     }
   }
 

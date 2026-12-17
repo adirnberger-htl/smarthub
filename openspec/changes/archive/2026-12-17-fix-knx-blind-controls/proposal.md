@@ -2,7 +2,7 @@
 
 ## Why
 
-SmartHub's KNX blind controls (`KZ West`) currently snap back to `~7–11%` and execute semi-random or backwards physical blind movements. Live KNX bus capture from actuator `1.2.2` on `smarthub-ct` proved that `0/1/64`, `0/1/65`, `0/1/70`, and `0/1/71` transmit **2-byte `DPT 9.xxx` floats** (`0x1CE2` = `100.00%`), which `decodeTwoBytePosition()` was dividing by `65535` (crushing `100%` to `11%` and `~45%` to `7%` — also breaking ambient auto-brightness's blind-openness calculation). Combined with `blind-west` / `blinds-all` state split-brain, a `delta >= 0` direction bug, single-pulse 700ms debouncing, un-awaited flush races between `0/1/36` (`stepStop`) and `0/1/28` (`move`), and multicast self-loopback, blind behavior becomes erratic.
+SmartHub's KNX blind controls (`KZ West`) currently snap back to `~7–11%` and execute semi-random or backwards physical blind movements. Live KNX bus capture from actuator `1.2.2` on the SmartHub server proved that `0/1/64`, `0/1/65`, `0/1/70`, and `0/1/71` transmit **2-byte `DPT 9.xxx` floats** (`0x1CE2` = `100.00%`), which `decodeTwoBytePosition()` was dividing by `65535` (crushing `100%` to `11%` and `~45%` to `7%` — also breaking ambient auto-brightness's blind-openness calculation). Combined with `blind-west` / `blinds-all` state split-brain, a `delta >= 0` direction bug, single-pulse 700ms debouncing, un-awaited flush races between `0/1/36` (`stepStop`) and `0/1/28` (`move`), and multicast self-loopback, blind behavior becomes erratic.
 
 ## What Changes
 
@@ -30,4 +30,4 @@ SmartHub's KNX blind controls (`KZ West`) currently snap back to `~7–11%` and 
 
 - **Backend (`_backend`):** `_backend/src/services/knx-service.ts`, `_backend/src/repo/knx-repo.ts`, `_backend/src/repo/device-repo.ts`, `_backend/src/services/device-service.ts`, plus unit tests in `_backend/tests/dev-status.test.ts` (also immediately fixes `ambient-brightness.ts` blind openness accuracy!).
 - **Frontend (`_frontend/smarthub`):** `_frontend/smarthub/app/composables/use-smarthub-api.ts`, `_frontend/smarthub/app/composables/use-device-osd.ts`.
-- **Live Systems:** Deploy updated `_backend` & `_frontend` to Proxmox `CT 100` (`smarthub-ct`) and verify live `GET /api/devices` shows accurate `100%` (from `0x1CE2`) instead of `11%`, plus accurate ambient brightness blind openness.
+- **Live Systems:** Deploy updated `_backend` & `_frontend` to the SmartHub server and verify live `GET /api/devices` shows accurate `100%` (from `0x1CE2`) instead of `11%`, plus accurate ambient brightness blind openness.
