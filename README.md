@@ -178,7 +178,7 @@ smarthub/
 │   │   └── types/             # TypeScript interfaces
 │   └── package.json
 ├── data/                      # GTFS schedule archives (Linz AG & OÖVV) & binary CSA cache
-├── docs/                      # Architecture diagrams, KNX ETS export (.esf), and mockups
+├── docs/                      # Architecture diagrams and mockups
 ├── openspec/                  # OpenSpec feature specifications and change archive
 ├── docker-compose.yaml        # Production/standard multi-container Docker setup
 ├── docker-compose.dev.yaml    # Development Docker override with live reload
