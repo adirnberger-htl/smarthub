@@ -25,6 +25,7 @@ import {
 } from '../utils/presence-presets'
 import { useSmarthubApi } from '../composables/use-smarthub-api.js'
 import { useRoutineComparison } from '../composables/use-routine-comparison.js'
+import { generateClientId } from '../utils/id'
 import {
   useDeviceOsd,
   OSD_ACTION_METADATA,
@@ -175,7 +176,7 @@ function formatActiveDays(days?: number[]): string {
 function addAlarm(item: any) {
   if (!item.alarms) item.alarms = []
   item.alarms.push({
-    id: crypto.randomUUID(),
+    id: generateClientId(),
     time: item.startTime,
     enabled: true
   })
@@ -305,7 +306,7 @@ async function autoConfigure(item: any) {
       item.endTime = newVisibilityEnd
       
       if (!item.alarms) item.alarms = []
-      item.alarms = [{ id: crypto.randomUUID(), time: alarmTime, enabled: true }]
+      item.alarms = [{ id: generateClientId(), time: alarmTime, enabled: true }]
       
       updateRoutineItem(item)
       showToast(`To arrive at ${item.arrivalTime}, you depart at ${departureTimeStr}. Alarm set to ${alarmTime}.`)

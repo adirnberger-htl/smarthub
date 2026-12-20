@@ -1,4 +1,5 @@
 import { computed } from 'vue'
+import { generateClientId } from '../utils/id'
 
 // Monotonic sequence shared across useSettings() callers so only the latest save applies server presence
 let globalSettingsSaveSeq = 0
@@ -284,13 +285,9 @@ export function useSettings() {
 
   async function addRoutineItem(): Promise<RoutineItem> {
     const { createRoutine } = useSmarthubApi()
-    const now = new Date()
-    const hh = String(now.getHours()).padStart(2, '0')
-    const mm = String(now.getMinutes()).padStart(2, '0')
-    const currentTime = `${hh}:${mm}`
 
     const newItem: RoutineItem = {
-      id: crypto.randomUUID(), // temporary
+      id: generateClientId(), // temporary
       name: 'Routine',
       startTime: '06:00',
       endTime: '08:30',
